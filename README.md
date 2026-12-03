@@ -1,1 +1,1 @@
-<img src="./assets/banner.svg" width="100%" alt="Kaid, @rgdexciv. Animated ASCII render of a morphing 3D shape." />
+<img src="./assets/banner.svg" width="100%" alt="@rgdexciv. Animated ASCII portrait beside a rotating tesseract." />

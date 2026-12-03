@@ -1,11 +1,11 @@
 // Generates the animated profile banner (assets/banner.svg).
 //
 // Five things move, all on one 8 s loop:
-//   - a 3D shape, raymarched and drawn in ASCII, morphing through four forms
-//   - a wireframe cage counter-rotating around it
-//   - the name, drawn as a node graph that sways in 3D while a red node traces it
-//   - four small wireframe solids; the red one marks which form the shape is in
-//   - a faint network of drifting nodes behind everything
+//   - the profile picture in ASCII, redrawn by a scan bar as digits, triangles and rings
+//   - a wireframe cage rotating around it
+//   - a tesseract (4D cube) turning itself inside out, one of its cells in red
+//   - four small wireframe solids, taking turns in red
+//   - a giant wireframe globe turning behind everything, with nodes on its grid
 //
 // Every frame is pre-rendered here and packed into one SVG; CSS inside the
 // SVG flips through the frames, so it animates on GitHub with no JavaScript.
@@ -13,7 +13,7 @@
 //   node gen.mjs            write assets/banner.svg
 //   node gen.mjs --ascii    also print a few frames to the terminal
 
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,202 +29,290 @@ const RED = '#e8262b';
 
 // ---- layout ----------------------------------------------------------------
 const W = 880, H = 360;            // SVG viewBox
-const COLS = 64, ROWS = 30;        // ASCII grid
-const CW = 6.6, CH = 11;           // one character cell, in px
-const OX = 26, OY = 15;            // top-left of the grid
-const CX = OX + (COLS * CW) / 2;   // centre of the 3D scene
-const CY = OY + (ROWS * CH) / 2;
-const SCALE = 110;                 // px per world unit
-const CAM = 4.6;                   // camera distance
-const PX = 500;                    // left edge of the name column
+const COLS = 100, ROWS = 60;       // ASCII grid
+// The portrait's type is tiny. It is set as 10px type and scaled down, because
+// browsers can enforce a minimum font size that would wreck 5px type.
+const CELL_W = 6, CELL_H = 10;     // one character cell, in the portrait's own units
+const ZOOM = 0.5;                  // portrait units to px
+const CW = CELL_W * ZOOM, CH = CELL_H * ZOOM;
+const CX = 237, CY = 180;          // centre of the portrait and its cage
+const OX = CX - (COLS * CW) / 2;   // top-left of the grid
+const OY = CY - (ROWS * CH) / 2;
+const SCALE = 110;                 // cage: px per world unit
+const CAM = 4.6;                   // cage: camera distance
+const COLX = 664;                  // centre line of the right-hand column
 
 // ---- timing ----------------------------------------------------------------
 const FRAMES = 100;
 const DT = 0.08;                   // seconds per frame (12.5 fps)
 const LOOP = FRAMES * DT;          // 8 s
 const TAU = 2 * Math.PI;
+const SLOT = 4;                    // seconds each form of the portrait gets
+const SWEEP = 1.6;                 // seconds the bar takes to redraw it
+const CYCLE = 4 * SLOT;            // digits, triangles, digits, rings
 
-const RAMP = ' .:-=+*#%@';
+const RAMP = ' .:-~=+*x#%@';
 
-// ---- signed distance functions ---------------------------------------------
-const torus = (x, y, z, R, r) => Math.hypot(Math.hypot(x, z) - R, y) - r;
-
-const cornerLen = (a, b, c) =>
-  Math.hypot(Math.max(a, 0), Math.max(b, 0), Math.max(c, 0)) + Math.min(Math.max(a, b, c), 0);
-
-const boxFrame = (x, y, z, b, e) => {
-  x = Math.abs(x) - b; y = Math.abs(y) - b; z = Math.abs(z) - b;
-  const qx = Math.abs(x + e) - e, qy = Math.abs(y + e) - e, qz = Math.abs(z + e) - e;
-  return Math.min(cornerLen(x, qy, qz), cornerLen(qx, y, qz), cornerLen(qx, qy, z));
-};
-
-const gyroid = (x, y, z) => {
-  const s = 3.3;
-  const g = Math.sin(x * s) * Math.cos(y * s) + Math.sin(y * s) * Math.cos(z * s) + Math.sin(z * s) * Math.cos(x * s);
-  const wall = (Math.abs(g) / s) * 0.62 - 0.055;
-  return Math.max(Math.hypot(x, y, z) - 1.22, wall);
-};
-
-const links = (x, y, z) =>
-  Math.min(torus(x - 0.46, y, z, 0.76, 0.21), torus(x + 0.46, z, y, 0.76, 0.21));
-
-// step = how far the raymarcher may trust the distance (lower for rough fields)
-const SHAPES = [
-  { step: 0.9,  f: (x, y, z) => torus(x, y, z, 0.9, 0.38) },
-  { step: 0.9,  f: (x, y, z) => boxFrame(x, y, z, 0.8, 0.1) },
-  { step: 0.55, f: gyroid },
-  { step: 0.9,  f: links },
-];
-
-const smooth = (a, b, x) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-
-// The scene at loop position t (0..1): which shapes, how blended, how rotated.
-function scene(t) {
-  const n = SHAPES.length;
-  const seg = Math.floor(t * n) % n;
-  const f = t * n - Math.floor(t * n);
-  const mix = smooth(0.68, 1, f);
-  const A = SHAPES[seg], B = SHAPES[(seg + 1) % n];
-
-  const ay = TAU * t;
-  const ax = 0.55 + 0.35 * Math.sin(TAU * t);
-  const ca = Math.cos(ay), sa = Math.sin(ay), cb = Math.cos(ax), sb = Math.sin(ax);
-
-  const sdf = (x, y, z) => {
-    const x1 = ca * x + sa * z, z1 = -sa * x + ca * z;
-    const y2 = cb * y - sb * z1, z2 = sb * y + cb * z1;
-    const d = A.f(x1, y2, z2);
-    return mix > 0 ? d + (B.f(x1, y2, z2) - d) * mix : d;
+// ---- portrait --------------------------------------------------------------
+// assets/avatar.pgm is the GitHub profile picture as a small greyscale image.
+// To refresh it after changing the picture:
+//   curl -sL -o avatar.jpg https://github.com/rgdexciv.png
+//   ffmpeg -i avatar.jpg -vf "scale=192:192:flags=lanczos,format=gray" -frames:v 1 assets/avatar.pgm
+//
+// The face is never a still picture. A bar sweeps down it every SLOT seconds
+// and redraws it in another form: digits that keep changing, then a mosaic of
+// triangles, then digits again, then rings that travel outwards.
+function readPgm(file) {
+  const buf = readFileSync(file);
+  let p = 0;
+  const token = () => {
+    while (buf[p] === 0x23 || buf[p] <= 0x20) {          // '#' comment or whitespace
+      if (buf[p] === 0x23) while (buf[p] !== 0x0a) p++;
+      p++;
+    }
+    let s = '';
+    while (buf[p] > 0x20) s += String.fromCharCode(buf[p++]);
+    return s;
   };
-
-  return { sdf, seg, step: mix > 0 ? Math.min(A.step, B.step) : A.step };
+  if (token() !== 'P5') throw new Error(`${file}: not a binary PGM`);
+  const w = +token(), h = +token(), max = +token();
+  p++;                                                   // one whitespace byte, then pixels
+  const px = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) px[i] = buf[p + i] / max;
+  return { w, h, px };
 }
 
-// ---- lighting --------------------------------------------------------------
-const norm = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
-const KEY = norm(-0.55, 0.7, 0.5);
-const FILL = norm(0.7, -0.3, 0.4);
-const BOUND = 1.6;                 // everything lives inside this sphere
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
-// Shoot one ray. Returns null on a miss, else { lum, depth }.
-function trace(sc, px, py) {
-  const [dx, dy, dz] = norm(px, py, -CAM);
-  const b = CAM * dz;                                  // dot(origin, dir)
-  const disc = b * b - (CAM * CAM - BOUND * BOUND);
-  if (disc < 0) return null;
-  const sq = Math.sqrt(disc);
-  let tt = -b - sq;
-  const tEnd = -b + sq;
-
-  let x = 0, y = 0, z = 0, hit = false;
-  for (let i = 0; i < 96; i++) {
-    x = dx * tt; y = dy * tt; z = CAM + dz * tt;
-    const d = sc.sdf(x, y, z);
-    if (d < 0.003) { hit = true; break; }
-    tt += d * sc.step;
-    if (tt > tEnd) break;
+// Three box-blur passes, which is close to a gaussian.
+function blur(src, w, h, radius) {
+  const span = 2 * radius + 1;
+  const edge = (i, n) => Math.min(n - 1, Math.max(0, i));
+  let a = Float32Array.from(src), b = new Float32Array(w * h);
+  for (let pass = 0; pass < 3; pass++) {
+    for (let y = 0; y < h; y++) {
+      let sum = 0;
+      for (let x = -radius; x <= radius; x++) sum += a[y * w + edge(x, w)];
+      for (let x = 0; x < w; x++) {
+        b[y * w + x] = sum / span;
+        sum += a[y * w + edge(x + radius + 1, w)] - a[y * w + edge(x - radius, w)];
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let y = -radius; y <= radius; y++) sum += b[edge(y, h) * w + x];
+      for (let y = 0; y < h; y++) {
+        a[y * w + x] = sum / span;
+        sum += b[edge(y + radius + 1, h) * w + x] - b[edge(y - radius, h) * w + x];
+      }
+    }
   }
-  if (!hit) return null;
-
-  const e = 0.002;
-  const [nx, ny, nz] = norm(
-    sc.sdf(x + e, y, z) - sc.sdf(x - e, y, z),
-    sc.sdf(x, y + e, z) - sc.sdf(x, y - e, z),
-    sc.sdf(x, y, z + e) - sc.sdf(x, y, z - e),
-  );
-
-  const diff = Math.max(nx * KEY[0] + ny * KEY[1] + nz * KEY[2], 0);
-  const fill = Math.max(nx * FILL[0] + ny * FILL[1] + nz * FILL[2], 0);
-  const facing = Math.max(-(nx * dx + ny * dy + nz * dz), 0);
-  const rim = Math.pow(1 - facing, 3);
-  const [hx, hy, hz] = norm(KEY[0] - dx, KEY[1] - dy, KEY[2] - dz);
-  const spec = Math.pow(Math.max(nx * hx + ny * hy + nz * hz, 0), 28);
-
-  // ambient occlusion: how quickly the surface runs into more surface
-  const occ =
-    (0.1 - sc.sdf(x + nx * 0.1, y + ny * 0.1, z + nz * 0.1)) +
-    0.5 * (0.25 - sc.sdf(x + nx * 0.25, y + ny * 0.25, z + nz * 0.25));
-  const ao = Math.min(1, Math.max(0.25, 1 - 1.6 * occ));
-  const fog = 1 - 0.3 * Math.min(1, Math.max(0, (tt - (CAM - 1.4)) / 2.8));
-
-  const lum = (0.1 + 0.7 * diff + 0.16 * fill + 0.16 * rim) * ao * fog + 0.55 * spec;
-  return { lum: Math.min(1, lum), depth: tt };
+  return a;
 }
 
-// ---- one frame of ASCII ----------------------------------------------------
-// Returns three character grids: `main` (shaded fill), `hi` (outlines) and
-// `sp` (the brightest highlights, drawn red).
-function renderAscii(sc) {
-  const N = COLS * ROWS;
-  const cov = new Float32Array(N), lum = new Float32Array(N), dep = new Float32Array(N);
-  const SX = 2, SY = 3;
+const DISC = 150;                  // portrait radius, px
+const TONES = [0.3, 0.52, 0.76];   // brightness steps between the four greys
+const LOCAL = 0.35;                // how much local contrast to add
+const CROP = { x: 0.54, y: 0.4, r: 0.38 };   // circle of the picture to draw: centre and radius, 0..1
+const FACE = { x: 0.5, y: 0.36 };  // where the face is in the picture, 0..1
+const SPOT = 0.85;                 // how far the background is dimmed away from the face
+const EQUAL = 0.45;                // how strongly tones are spread out (0 = as shot, 1 = fully even)
+const GRID = `translate(${OX} ${OY}) scale(${ZOOM})`;   // places the portrait's units on the banner
+const FULL_W = COLS * CELL_W, FULL_H = ROWS * CELL_H;   // the portrait's size in its own units
 
-  for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS; c++) {
-      let hits = 0, L = 0, Z = 0;
-      for (let sy = 0; sy < SY; sy++) {
-        for (let sx = 0; sx < SX; sx++) {
-          const px = ((c + (sx + 0.5) / SX - COLS / 2) * CW) / SCALE;
-          const py = (-(r + (sy + 0.5) / SY - ROWS / 2) * CH) / SCALE;
-          const h = trace(sc, px, py);
-          if (h) { hits++; L += h.lum; Z += h.depth; }
-        }
-      }
-      const i = r * COLS + c;
-      cov[i] = hits / (SX * SY);
-      lum[i] = hits ? L / hits : 0;
-      dep[i] = hits ? Z / hits : 0;
-    }
-  }
+// Brightness of the picture at every cell, 0..1; NaN outside the circle that
+// GitHub crops profile pictures to.
+const FACE_MAP = (() => {
+  const { w, h, px } = readPgm(join(HERE, 'assets', 'avatar.pgm'));
+  const sorted = Float32Array.from(px).sort();
+  const lo = sorted[Math.floor(sorted.length * 0.02)], hi = sorted[Math.floor(sorted.length * 0.98)];
+  const lum = px.map((v) => clamp01((v - lo) / (hi - lo)));
+  // A little local contrast, then a spotlight on the face so the background
+  // falls away, then spread the tones so no single grey dominates.
+  const soft = blur(lum, w, h, 24);
+  const lit = lum.map((v, i) => {
+    const d = Math.hypot((i % w) / w - FACE.x, Math.floor(i / w) / h - FACE.y);
+    const k = clamp01((d - 0.17) / 0.28);
+    return clamp01(v + LOCAL * (v - soft[i])) * (1 - SPOT * k * k * (3 - 2 * k));
+  });
+  const inCrop = (i) => Math.hypot((i % w) / w - CROP.x, Math.floor(i / w) / h - CROP.y) <= CROP.r;
+  const ranked = lit.filter((_, i) => inCrop(i)).sort();
+  const rank = (v) => {
+    let a = 0, b = ranked.length;
+    while (a < b) { const m = (a + b) >> 1; if (ranked[m] < v) a = m + 1; else b = m; }
+    return a / ranked.length;
+  };
+  const img = lit.map((v) => EQUAL * rank(v) + (1 - EQUAL) * v);
 
-  const FAR = CAM + 3;
-  const solid = (i) => cov[i] >= 0.5;
-  const zAt = (c, r) => {
-    if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return FAR;
-    const i = r * COLS + c;
-    return solid(i) ? dep[i] : FAR;
+  const at = (x, y) => {
+    const x0 = Math.max(0, Math.min(w - 2, Math.floor(x))), y0 = Math.max(0, Math.min(h - 2, Math.floor(y)));
+    const fx = x - x0, fy = y - y0, i = y0 * w + x0;
+    return (img[i] * (1 - fx) + img[i + 1] * fx) * (1 - fy) + (img[i + w] * (1 - fx) + img[i + w + 1] * fx) * fy;
   };
 
-  const main = [], hi = [], sp = [];
-  for (let r = 0; r < ROWS; r++) {
-    let mRow = '', hRow = '', sRow = '';
-    for (let c = 0; c < COLS; c++) {
-      const i = r * COLS + c;
-      let m = ' ', h = ' ', s = ' ';
-      if (solid(i)) {
-        // An outline cell sits on the near side of a depth jump (a silhouette,
-        // or one part of the shape passing in front of another).
-        const z0 = dep[i];
-        const jump = (dc, dr) => Math.min(zAt(c + dc, r + dr) - z0, 1);
-        const l = jump(-1, 0), rt = jump(1, 0), u = jump(0, -1), d = jump(0, 1);
-        const T = 0.3;
-        if (l > T || rt > T || u > T || d > T) {
-          // Sobel gradient of depth, in px space; the outline runs across it.
-          const gx = (jump(1, -1) + 2 * rt + jump(1, 1) - jump(-1, -1) - 2 * l - jump(-1, 1)) / CW;
-          const gy = (jump(-1, 1) + 2 * d + jump(1, 1) - jump(-1, -1) - 2 * u - jump(1, -1)) / CH;
-          let a = Math.atan2(gy, gx);
-          if (a < 0) a += Math.PI;
-          const k = Math.PI / 8;
-          if (a < k || a >= 7 * k) h = '|';
-          else if (a < 3 * k) h = '/';
-          else if (a < 5 * k) h = gy < 0 && cov[i] < 0.7 ? '_' : '-';
-          else h = '\\';
-        } else {
-          const idx = Math.max(1, Math.min(RAMP.length - 1, Math.round(Math.pow(lum[i], 0.85) * (RAMP.length - 1))));
-          if (lum[i] > 0.93) s = RAMP[idx]; else m = RAMP[idx];
-        }
-      }
-      mRow += m; hRow += h; sRow += s;
+  const SX = 3, SY = 4;
+  const map = new Float32Array(COLS * ROWS).fill(NaN);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    let n = 0, sum = 0;
+    for (let sy = 0; sy < SY; sy++) for (let sx = 0; sx < SX; sx++) {
+      const dx = (c + (sx + 0.5) / SX - COLS / 2) * CW, dy = (r + (sy + 0.5) / SY - ROWS / 2) * CH;
+      if (dx * dx + dy * dy > DISC * DISC) continue;
+      sum += at((CROP.x + (dx / DISC) * CROP.r) * (w - 1), (CROP.y + (dy / DISC) * CROP.r) * (h - 1));
+      n++;
     }
-    main.push(mRow); hi.push(hRow); sp.push(sRow);
+    if (n >= (SX * SY) / 2) map[r * COLS + c] = Math.pow(sum / n, 0.8);   // 0.8 lifts the mid-tones
   }
-  return { main, hi, sp };
+  return map;
+})();
+
+const toneOf = (v) => TONES.filter((step) => v > step).length;
+const fromCentre = (c, r) => [(c + 0.5 - COLS / 2) * CW, (r + 0.5 - ROWS / 2) * CH];   // px
+
+// Builds one picture. `cell(c, r, v)` is asked about every cell inside the
+// circle and returns { ch, tone } or null to leave it empty.
+function picture(cell) {
+  const chars = [], tone = [];
+  for (let r = 0; r < ROWS; r++) {
+    let line = '';
+    const tones = [];
+    for (let c = 0; c < COLS; c++) {
+      const v = FACE_MAP[r * COLS + c];
+      const got = Number.isNaN(v) ? null : cell(c, r, v);
+      line += got ? got.ch : ' ';
+      tones.push(got ? got.tone : 0);
+    }
+    chars.push(line); tone.push(tones);
+  }
+  return { chars, tone };
+}
+
+// The face written in digits: brighter skin gets heavier digits. Each call
+// picks different ones, so showing several in turn makes the numbers flicker.
+const DIGITS = ['1:.', '714', '23569', '8069'];
+function digitFace(rnd) {
+  return picture((c, r, v) => {
+    if (v < 0.07) return null;
+    const tone = toneOf(v), set = DIGITS[tone];
+    return { ch: set[Math.floor(rnd() * set.length)], tone };
+  });
+}
+
+// The face as a mosaic: every triangle pulls the picture under it towards its
+// average brightness, and the triangle edges are drawn one grey lighter.
+const TRI_SIDE = 24;               // px
+const TRI_EDGE = 0.09;             // edge thickness, as a fraction of a triangle
+const TRI_FLAT = 0.45;             // 0 = the plain picture, 1 = every triangle one flat grey
+function triangleFace() {
+  const rise = (TRI_SIDE * Math.sqrt(3)) / 2;
+  const locate = (c, r) => {
+    const [x, y] = fromCentre(c, r);
+    const v = y / rise, u = x / TRI_SIDE - v / 2;
+    const fu = u - Math.floor(u), fv = v - Math.floor(v), upper = fu + fv > 1;
+    // distance to each of the three edges; they run flat, down-right, down-left
+    const d = upper ? [1 - fv, 1 - fu, fu + fv - 1] : [fv, fu, 1 - fu - fv];
+    const near = d.indexOf(Math.min(...d));
+    return { id: `${Math.floor(u)},${Math.floor(v)},${upper}`, edge: d[near] < TRI_EDGE ? '-\\/'[near] : '' };
+  };
+  const total = new Map();
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const v = FACE_MAP[r * COLS + c];
+    if (Number.isNaN(v)) continue;
+    const { id } = locate(c, r);
+    const t = total.get(id) ?? { sum: 0, n: 0 };
+    t.sum += v; t.n++;
+    total.set(id, t);
+  }
+  return picture((c, r, v) => {
+    const { id, edge } = locate(c, r);
+    const t = total.get(id), tone = toneOf(TRI_FLAT * (t.sum / t.n) + (1 - TRI_FLAT) * v);
+    if (edge) return { ch: edge, tone: Math.min(3, tone + 1) };
+    return tone ? { ch: ' :+#'[tone], tone } : null;
+  });
+}
+
+// The face engraved in rings around the centre: the brighter the picture, the
+// thicker the ring. `phase` (0..1) moves every ring outwards by that share of
+// the gap, so stepping it makes them travel.
+const RING_GAP = 18;               // px between rings
+const RING_MIN = 0.22;             // thinnest ring, as a share of the gap
+function ringFace(phase) {
+  const NX = 3, NY = 5;
+  return picture((c, r, v) => {
+    const [x, y] = fromCentre(c, r);
+    let inked = 0;
+    for (let sy = 0; sy < NY; sy++) for (let sx = 0; sx < NX; sx++) {
+      const turn = Math.hypot(x + ((sx + 0.5) / NX - 0.5) * CW, y + ((sy + 0.5) / NY - 0.5) * CH) / RING_GAP - phase;
+      if (Math.abs(2 * (turn - Math.floor(turn)) - 1) < RING_MIN + (1 - RING_MIN) * v) inked++;
+    }
+    if (inked < (NX * NY) / 2) return null;
+    // draw each ring with the stroke that follows it at this angle
+    let a = Math.atan2(y, x);
+    if (a < 0) a += Math.PI;
+    const k = Math.PI / 8;
+    const ch = a < k || a >= 7 * k ? '|' : a < 3 * k ? '/' : a < 5 * k ? '-' : '\\';
+    return { ch, tone: toneOf(v) };
+  });
+}
+
+// A picture as SVG: one group of text rows per grey.
+const pictureSvg = (pic) =>
+  [0, 1, 2, 3]
+    .map((level) => rows(`p${level}`, pic.chars.map((line, r) => [...line].map((ch, c) => (pic.tone[r][c] === level ? ch : ' ')).join(''))))
+    .join('');
+
+// Several versions of a picture shown in turn, `hold` seconds each.
+const cycle = (cls, pics, hold) =>
+  pics
+    .map((pic, i) => `<g class="${cls}${i ? '' : ' v0'}"${i ? ` style="animation-delay:${+(i * hold).toFixed(2)}s"` : ''}>${pictureSvg(pic)}</g>`)
+    .join('\n');
+
+// The window a form of the portrait is seen through over one CYCLE: a list of
+// [time 0..1, top, height]. Growing from the top is the bar drawing it in;
+// shrinking towards the bottom is the bar drawing the next form over it.
+function wipe(id, keys, startHeight) {
+  const anim = (attr, col) =>
+    `<animate attributeName="${attr}" dur="${CYCLE}s" repeatCount="indefinite" keyTimes="${keys.map((k) => +k[0].toFixed(4)).join(';')}" values="${keys.map((k) => k[col]).join(';')}"/>`;
+  return `<clipPath id="${id}"><rect width="${FULL_W}" height="${startHeight}">${anim('y', 1)}${anim('height', 2)}</rect></clipPath>`;
+}
+
+const SWEPT = SWEEP / CYCLE;       // share of the cycle one sweep takes
+const WIPES =
+  wipe('w0', [[0, 0, 0], [SWEPT, 0, FULL_H], [0.25, 0, FULL_H], [0.25 + SWEPT, FULL_H, 0], [0.5, 0, 0], [0.5 + SWEPT, 0, FULL_H], [0.75, 0, FULL_H], [0.75 + SWEPT, FULL_H, 0], [1, 0, 0]], FULL_H) +
+  wipe('w1', [[0, 0, 0], [0.25, 0, 0], [0.25 + SWEPT, 0, FULL_H], [0.5, 0, FULL_H], [0.5 + SWEPT, FULL_H, 0], [1, 0, 0]], 0) +
+  wipe('w2', [[0, 0, FULL_H], [SWEPT, FULL_H, 0], [0.75, 0, 0], [0.75 + SWEPT, 0, FULL_H], [1, 0, FULL_H]], 0);
+
+// While the bar is redrawing the portrait, the rows at its edge show random
+// hex digits: three rows in red, with three white rows trailing above them.
+// The bar is timed the same way as the wipes (SMIL, not the CSS frame loop),
+// so the two share one clock and the bar always sits on the wipe's edge.
+const HEX = '0123456789ABCDEF';
+const BAR_STEP = 0.08;             // seconds the bar rests at each position
+function scanBar() {
+  const rnd = rng(5);
+  const steps = Math.round(SWEEP / BAR_STEP);
+  const noise = (r) => {
+    const half = Math.sqrt(Math.max(0, DISC * DISC - ((r + 0.5 - ROWS / 2) * CH) ** 2)) / CW;
+    let line = '';
+    for (let c = 0; c < COLS; c++) line += Math.abs(c + 0.5 - COLS / 2) > half ? ' ' : HEX[Math.floor(rnd() * 16)];
+    return line;
+  };
+  const band = (cls, from, to) => rows(cls, Array.from({ length: ROWS }, (_, r) => (r >= from && r <= to ? noise(r) : '')));
+  const share = (k) => +((k * BAR_STEP) / SLOT).toFixed(4);
+  let out = '';
+  for (let k = 0; k < steps; k++) {
+    const lead = Math.floor((k / steps) * ROWS);
+    const when = k
+      ? `keyTimes="0;${share(k)};${share(k + 1)}" values="hidden;visible;hidden"`
+      : `keyTimes="0;${share(1)}" values="visible;hidden"`;
+    out +=
+      `<g visibility="hidden"><animate attributeName="visibility" dur="${SLOT}s" repeatCount="indefinite" calcMode="discrete" ${when}/>` +
+      `${band('xw', lead - 3, lead - 1)}${band('xr', lead, lead + 2)}</g>\n`;
+  }
+  return out;
 }
 
 // ---- wireframe helpers -----------------------------------------------------
+const norm = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
 const n1 = (v) => String(Math.round(v * 10) / 10);
 const seg = (a, b) => `M${n1(a[0])} ${n1(a[1])}L${n1(b[0])} ${n1(b[1])}`;
 const square = (x, y, s) => `M${n1(x - s / 2)} ${n1(y - s / 2)}h${s}v${s}h-${s}z`;
@@ -260,7 +348,7 @@ const spin = ([x, y, z], ay, ax) => {
   return [x1, cb * y - sb * z1, sb * y + cb * z1];
 };
 
-// ---- cage around the ASCII shape -------------------------------------------
+// ---- cage around the portrait ----------------------------------------------
 // Edges are split into a far set (drawn faint) and a near set, which is what
 // sells the depth.
 function cagePaths(t) {
@@ -280,14 +368,14 @@ function cagePaths(t) {
 
 // ---- row of small solids ---------------------------------------------------
 const ROW = [TETRA, CUBE, OCTA, DODECA];
-const ROW_Y = 262, ROW_R = 20, ROW_GAP = 62;
+const ROW_Y = 290, ROW_R = 20, ROW_GAP = 62;
 
 // Each solid tumbles its own way. `active` is drawn red.
 function solidPaths(t, active) {
   let back = '', front = '', red = '';
   ROW.forEach((s, k) => {
     const dirY = k % 2 ? -1 : 1, dirX = k === 2 ? -1 : 1;
-    const cx = PX + ROW_R + k * ROW_GAP;
+    const cx = COLX + (k - (ROW.length - 1) / 2) * ROW_GAP;
     const pts = s.v.map((p) => {
       const [x, y, z] = spin(p, dirY * TAU * t + k * 0.9, dirX * TAU * t + 0.5 + k * 0.7);
       const kk = 3.4 / (3.4 - z);
@@ -303,70 +391,50 @@ function solidPaths(t, active) {
   return { back, front, red };
 }
 
-// ---- the name --------------------------------------------------------------
-// Letters are plain strokes in a 204 x 64 box, so nothing depends on a font.
-const arcD = Array.from({ length: 9 }, (_, i) => {
-  const a = -Math.PI / 2 + (Math.PI * i) / 8;
-  return [172 + 32 * Math.cos(a), 32 + 32 * Math.sin(a)];
-});
-const NAME_STROKES = [
-  [[4, 0], [4, 64]], [[46, 0], [4, 38]], [[19, 25], [48, 64]],          // K
-  [[66, 64], [90, 0], [114, 64]], [[74.25, 42], [105.75, 42]],          // A
-  [[136, 0], [136, 64]],                                                // I
-  [[158, 0], [158, 64]], [[158, 0], ...arcD, [158, 64]],                // D
-];
-const NAME_NODES = [
-  [4, 0], [4, 64], [46, 0], [4, 38], [48, 64],
-  [66, 64], [90, 0], [114, 64],
-  [136, 0], [136, 64],
-  [158, 0], [158, 64], [204, 32],
-];
-const NAME_SCALE = 1.45;
-const NAME_CX = PX + 102 * NAME_SCALE, NAME_CY = 118;
-const TRAIL = 34;                  // length of the red trace, in letter units
+// ---- tesseract -------------------------------------------------------------
+// A 4D cube: 16 corners, 32 edges. Turning it in the x-w plane folds one cubic
+// cell through the others, so the red cell swells from inner to outer and back.
+const TESS = Array.from({ length: 16 }, (_, i) => [1, 2, 4, 8].map((b) => (i & b ? 1 : -1)));
+const TESS_EDGES = [];
+for (let i = 0; i < 16; i++) for (const b of [1, 2, 4, 8]) if (!(i & b)) TESS_EDGES.push([i, i | b]);
+const TESS_CY = 126, TESS_R = 70, RING_R = 86;
+const D4 = 2.8, D3 = 9;            // 4D and 3D camera distances
 
-// Stroke lengths, for moving a point along the whole name at constant speed.
-const ROUTE = NAME_STROKES.map((pts) => {
-  const at = [0];
-  for (let i = 1; i < pts.length; i++) at.push(at[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-  return { pts, at, len: at[at.length - 1] };
-});
-const ROUTE_LEN = ROUTE.reduce((s, r) => s + r.len, 0);
-
-function pointOn(route, s) {
-  let i = 1;
-  while (i < route.pts.length - 1 && route.at[i] < s) i++;
-  const k = (s - route.at[i - 1]) / (route.at[i] - route.at[i - 1]);
-  const a = route.pts[i - 1], b = route.pts[i];
-  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+function tessPoints(t) {
+  const a = TAU * t, ca = Math.cos(a), sa = Math.sin(a);
+  return TESS.map(([x, y, z, w]) => {
+    const x1 = ca * x - sa * w, w1 = sa * x + ca * w;
+    const k4 = D4 / (D4 - w1);
+    const [px, py, pz] = spin([x1 * k4, y * k4, z * k4], 0.55 + 0.25 * Math.sin(a), 0.42);
+    const k3 = D3 / (D3 - pz);
+    return [px * k3, py * k3, pz];
+  });
 }
 
-// The name sways as one rigid plate; a red node runs along its strokes.
-function namePaths(t) {
-  const ay = 0.42 * Math.sin(TAU * t), ax = 0.12 * Math.cos(TAU * t);
-  const D = 620;
-  const proj = ([u, v]) => {
-    const [x, y, z] = spin([(u - 102) * NAME_SCALE, -(v - 32) * NAME_SCALE, 0], ay, ax);
-    const k = D / (D - z);
-    return [NAME_CX + x * k, NAME_CY - y * k];
-  };
-  const line = (pts) => pts.map(proj).map((p, i) => `${i ? 'L' : 'M'}${n1(p[0])} ${n1(p[1])}`).join('');
+// Scale by the largest reach over the whole loop, so it always fits its ring.
+const TESS_FIT = (() => {
+  let reach = 0;
+  for (let i = 0; i < FRAMES; i++) for (const [x, y] of tessPoints(i / FRAMES)) reach = Math.max(reach, Math.hypot(x, y));
+  return TESS_R / reach;
+})();
 
-  const strokes = NAME_STROKES.map(line).join('');
-  const nodes = NAME_NODES.map(proj).map(([x, y]) => square(x, y, 4.4)).join('');
-
-  let s = t * ROUTE_LEN, r = 0;
-  while (r < ROUTE.length - 1 && s > ROUTE[r].len) { s -= ROUTE[r].len; r++; }
-  const route = ROUTE[r];
-  const from = Math.max(0, s - TRAIL);
-  const mid = route.pts.filter((_, i) => route.at[i] > from && route.at[i] < s);
-  const trail = line([pointOn(route, from), ...mid, pointOn(route, s)]);
-  const [hx, hy] = proj(pointOn(route, s));
-
-  return { strokes, nodes, trail, head: square(hx, hy, 6) };
+function tessPaths(t) {
+  const pts = tessPoints(t).map(([x, y, z]) => [COLX + x * TESS_FIT, TESS_CY - y * TESS_FIT, z]);
+  const inRed = (i) => (i & 8) !== 0;
+  let back = '', front = '', red = '', nodes = '', redNodes = '';
+  for (const [i, j] of TESS_EDGES) {
+    const d = seg(pts[i], pts[j]);
+    if (inRed(i) && inRed(j)) red += d;
+    else if (pts[i][2] + pts[j][2] < 0) back += d;
+    else front += d;
+  }
+  pts.forEach(([x, y], i) => {
+    if (inRed(i)) redNodes += square(x, y, 4); else nodes += square(x, y, 3.4);
+  });
+  return { back, front, red, nodes, redNodes };
 }
 
-// ---- drifting node network -------------------------------------------------
+// ---- background: a giant turning globe -------------------------------------
 function rng(seed) {
   let a = seed >>> 0;
   return () => {
@@ -377,38 +445,75 @@ function rng(seed) {
   };
 }
 
-// One node per cell of a loose grid, each circling its own home position.
-const NET = (() => {
-  const rnd = rng(11);
-  const gx = 7, gy = 3, nodes = [];
-  for (let r = 0; r < gy; r++) for (let c = 0; c < gx; c++) {
-    nodes.push({
-      x: ((c + 0.2 + 0.6 * rnd()) * W) / gx,
-      y: ((r + 0.2 + 0.6 * rnd()) * H) / gy,
-      rx: 8 + 16 * rnd(), ry: 8 + 16 * rnd(),
-      dir: rnd() < 0.5 ? 1 : -1, phase: TAU * rnd(),
-      red: false,
-    });
+// Behind everything is a wireframe globe much larger than the banner, so only
+// a band of it shows. It turns on a tilted axis by exactly one meridian per
+// loop, which makes the loop seamless. The near side is drawn brighter and,
+// seen in perspective, larger and faster than the far side, and the two slide
+// in opposite directions: that is what gives the background its depth.
+const GLOBE = {
+  cx: 440, cy: 230, radius: 520,   // px
+  camera: 2.4,                     // viewing distance, in radii
+  tiltX: 0.4, tiltZ: 0.16,         // how the axis leans, in radians
+  step: 12,                        // degrees between grid lines
+};
+const DEG = Math.PI / 180;
+
+// A point on the globe as [x, y, depth] on the banner; depth > 0 is the near side.
+function globePoint(lat, lon) {
+  const ring = Math.cos(lat * DEG);
+  const x = ring * Math.sin(lon * DEG), y = Math.sin(lat * DEG), z = ring * Math.cos(lon * DEG);
+  const cx = Math.cos(GLOBE.tiltX), sx = Math.sin(GLOBE.tiltX), cz = Math.cos(GLOBE.tiltZ), sz = Math.sin(GLOBE.tiltZ);
+  const y1 = cx * y - sx * z, z1 = sx * y + cx * z;      // lean the axis towards the viewer
+  const x2 = cz * x - sz * y1, y2 = sz * x + cz * y1;    // then roll it sideways
+  const k = GLOBE.camera / (GLOBE.camera - z1);
+  return [GLOBE.cx + x2 * k * GLOBE.radius, GLOBE.cy - y2 * k * GLOBE.radius, z1];
+}
+
+const onBanner = ([x, y], margin) => x > -margin && x < W + margin && y > -margin && y < H + margin;
+
+// Joins points into paths, keeping only the stretches that touch the banner
+// and sorting them by side: [far, near].
+function globeLine(points) {
+  const inside = points.map((p) => onBanner(p, 0));
+  const out = ['', ''];
+  let open = -1;                   // the side of the stretch being drawn, or -1
+  points.forEach((p, i) => {
+    // keep a point if it, or a neighbour it is joined to, is on the banner
+    if (!(inside[i] || inside[i - 1] || inside[i + 1])) { open = -1; return; }
+    const side = p[2] > 0 ? 1 : 0;
+    // the far side is faint, so whole pixels are precise enough there
+    const xy = side ? `${n1(p[0])} ${n1(p[1])}` : `${Math.round(p[0])} ${Math.round(p[1])}`;
+    out[side] += `${open === side ? 'L' : 'M'}${xy}`;
+    open = side;
+  });
+  return out;
+}
+
+const range = (from, to, step) => Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => from + i * step);
+const LATITUDES = range(-84, 84, GLOBE.step);
+
+// Circles of latitude do not change as the globe turns, so they are drawn once.
+const GLOBE_PARALLELS = (() => {
+  const out = ['', ''];
+  for (const lat of LATITUDES) {
+    const [far, near] = globeLine(range(0, 360, 4).map((lon) => globePoint(lat, lon)));
+    out[0] += far; out[1] += near;
   }
-  for (const i of [5, 13, 15]) nodes[i].red = true;
-  return nodes;
+  return out;
 })();
 
-function networkPaths(t) {
-  const pts = NET.map((n) => {
-    const a = n.dir * TAU * t + n.phase;
-    return [n.x + n.rx * Math.cos(a), n.y + n.ry * Math.sin(a)];
-  });
-  let near = '', far = '', dots = '', red = '';
-  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
-    const d = Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
-    if (d < 105) near += seg(pts[i], pts[j]);
-    else if (d < 150) far += seg(pts[i], pts[j]);
+// The meridians, and a node wherever one crosses a circle of latitude on the near side.
+function globePaths(t) {
+  const out = { far: '', near: '', dots: '' };
+  for (let lon = t * GLOBE.step; lon < 360; lon += GLOBE.step) {
+    const [far, near] = globeLine(range(-90, 90, 10).map((lat) => globePoint(lat, lon)));
+    out.far += far; out.near += near;
+    for (const lat of LATITUDES) {
+      const p = globePoint(lat, lon);
+      if (p[2] > 0.1 && onBanner(p, 3)) out.dots += `M${n1(p[0])} ${n1(p[1])}h0`;   // zero-length stroke: a round dot
+    }
   }
-  pts.forEach(([x, y], i) => {
-    if (NET[i].red) red += square(x, y, 3.4); else dots += square(x, y, 2.4);
-  });
-  return { near, far, dots, red };
+  return out;
 }
 
 // ---- SVG assembly ----------------------------------------------------------
@@ -420,9 +525,9 @@ function rowText(row, r) {
   const lead = row.length - row.trimStart().length;
   const body = row.trim();
   if (!body) return '';
-  const x = n1(OX + lead * CW);
-  const y = n1(OY + r * CH + 8.6);
-  const len = body.length > 1 ? ` textLength="${n1(body.length * CW)}"` : '';
+  const x = lead * CELL_W;
+  const y = n1(r * CELL_H + CELL_H * 0.78);
+  const len = body.length > 1 ? ` textLength="${body.length * CELL_W}"` : '';
   return `<text x="${x}" y="${y}"${len}>${esc(body)}</text>`;
 }
 
@@ -432,61 +537,91 @@ const rows = (cls, grid) => {
   return body ? `<g class="${cls}">${body}</g>` : '';
 };
 
-function frameGroup(i) {
+// Everything that is redrawn each frame, in two layers: `back` goes behind
+// the portrait and `front` over it.
+function frameGroups(i) {
   const t = i / FRAMES;
-  const sc = scene(t);
-  const a = renderAscii(sc);
   const cage = cagePaths(t);
-  const net = networkPaths(t);
-  const name = namePaths(t);
-  const row = solidPaths(t, sc.seg);
+  const globe = globePaths(t);
+  const tess = tessPaths(t);
+  const row = solidPaths(t, Math.floor(t * ROW.length) % ROW.length);
 
-  const delay = i ? ` style="animation-delay:${+(i * DT).toFixed(2)}s"` : '';
-  return (
-    `<g class="f${i ? '' : ' f0'}"${delay}>` +
-    path('n2', net.far) + path('n1', net.near) + path('nd', net.dots) + path('nr', net.red) +
-    path('cb', cage.back) +
-    rows('a', a.main) + rows('h', a.hi) + rows('s', a.sp) +
-    path('cf', cage.front) + path('cn', cage.nodes) +
-    path('nm', name.strokes) + path('nt', name.trail) + path('nn', name.nodes) + path('nh', name.head) +
-    path('sb', row.back) + path('sf', row.front) + path('sr', row.red) +
-    `</g>`
-  );
+  const open = `<g class="f${i ? '' : ' f0'}"${i ? ` style="animation-delay:${+(i * DT).toFixed(2)}s"` : ''}>`;
+  return {
+    back:
+      open +
+      path('e0', globe.far) + path('e1', globe.near) + path('gd', globe.dots) +
+      path('cb', cage.back) +
+      `</g>`,
+    front:
+      open +
+      path('cf', cage.front) + path('cn', cage.nodes) +
+      path('tb', tess.back) + path('tf', tess.front) + path('tr', tess.red) + path('tn', tess.nodes) + path('tm', tess.redNodes) +
+      path('sb', row.back) + path('sf', row.front) + path('sr', row.red) +
+      `</g>`,
+  };
 }
 
-function buildSvg(frames) {
-  const gridH = ROWS * CH;
+function buildSvg(back, front) {
   const handleW = HANDLE.length * 7.8;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Kaid, ${HANDLE}. Animated ASCII render of a morphing 3D shape.">
+  const DIGIT_HOLD = 0.24, RING_HOLD = 0.16;       // seconds per version
+  const rnd = rng(3);
+  const digits = cycle('d', [digitFace(rnd), digitFace(rnd), digitFace(rnd)], DIGIT_HOLD);
+  const rings = cycle('r', [0, 1, 2, 3].map((k) => ringFace(k / 4)), RING_HOLD);
+  const handleX = COLX - (handleW + 12) / 2;       // handle and cursor, centred as one
+  const dot = (TAU * RING_R) / 60;                 // 60 dots round the ring
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${HANDLE}. Animated ASCII portrait beside a rotating tesseract.">
 <style>
 text{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono","DejaVu Sans Mono",monospace;white-space:pre}
-.a,.h,.s{font-size:11px;font-weight:700}
-.a{fill:url(#g)}.h{fill:#fff}.s{fill:${RED}}
+.p0,.p1,.p2,.p3,.xr,.xw{font-size:10px;font-weight:700}
+.p0{fill:#565656}.p1{fill:#8a8a8a}.p2{fill:#c6c6c6}.p3{fill:#fff}
+.xr{fill:${RED}}.xw{fill:#fff}
+.d,.r{visibility:hidden}
+.d{animation:d ${DIGIT_HOLD * 3}s steps(1) infinite}
+@keyframes d{0%{visibility:visible}${100 / 3}%{visibility:hidden}100%{visibility:hidden}}
+.r{animation:r4 ${RING_HOLD * 4}s steps(1) infinite}
+@keyframes r4{0%{visibility:visible}25%{visibility:hidden}100%{visibility:hidden}}
 path{fill:none;stroke-linecap:round;stroke-linejoin:round}
-.n1,.n2{stroke:#fff;stroke-width:.7}.n1{opacity:.15}.n2{opacity:.06}
-.nd{fill:#666}.nr{fill:${RED}}
-.cb,.cf{stroke:#a3a3a3;stroke-width:.8}.cb{opacity:.16}.cf{opacity:.5}
+.e0,.e1{stroke:#fff;stroke-width:.8}.e0{opacity:.07}.e1{opacity:.2}
+.gd{stroke:#fff;stroke-width:3;opacity:.75}
+.cb,.cf{stroke:#a3a3a3;stroke-width:.8}.cb{opacity:.14}.cf{opacity:.3}
 .cn{fill:#fff}
-.nm{stroke:${WHITE};stroke-width:2}
-.nt{stroke:${RED};stroke-width:2.6}
-.nn{fill:${BG};stroke:${WHITE};stroke-width:1.2}
-.nh{fill:${RED}}
+.tb,.tf{stroke:${WHITE};stroke-width:1.2}.tb{opacity:.32}
+.tr{stroke:${RED};stroke-width:1.7}
+.tn{fill:#fff}.tm{fill:${RED}}
+.rg{fill:none;stroke:#fff;stroke-width:1.4;stroke-linecap:round;opacity:.3;transform-origin:${COLX}px ${TESS_CY}px;animation:r 60s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
 .sb{stroke:#8c8c8c;opacity:.3}.sf{stroke:#d4d4d4}.sr{stroke:${RED};stroke-width:1.3}
 .f{visibility:hidden;animation:k ${LOOP}s steps(1) infinite}
 @keyframes k{0%{visibility:visible}${100 / FRAMES}%{visibility:hidden}100%{visibility:hidden}}
 .bl{animation:b 1s steps(1) infinite}
 @keyframes b{50%{opacity:0}}
-@media (prefers-reduced-motion:reduce){.f,.bl{animation:none}.f0{visibility:visible}}
+@media (prefers-reduced-motion:reduce){.f,.bl,.rg,.d,.r{animation:none}.f0,.v0{visibility:visible}.q0{clip-path:none}.q1,.q2,.q3{display:none}}
 </style>
 <defs>
-<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="${OY}" x2="0" y2="${OY + gridH}"><stop offset="0" stop-color="#e8e8e8"/><stop offset="1" stop-color="#5a5a5a"/></linearGradient>
+${WIPES}
 <clipPath id="c"><rect width="${W}" height="${H}" rx="10"/></clipPath>
 </defs>
 <g clip-path="url(#c)" xml:space="preserve">
 <rect width="${W}" height="${H}" fill="${BG}"/>
-<text x="${PX}" y="204" font-size="13" fill="#8a8a8a" textLength="${n1(handleW)}">${esc(HANDLE)}</text>
-<rect class="bl" x="${n1(PX + handleW + 5)}" y="193" width="7" height="13" fill="${RED}"/>
-${frames.join('\n')}
+${path('e0', GLOBE_PARALLELS[0])}${path('e1', GLOBE_PARALLELS[1])}
+${back.join('\n')}
+<circle class="rg" cx="${COLX}" cy="${TESS_CY}" r="${RING_R}" stroke-dasharray=".1 ${(dot - 0.1).toFixed(4)}"/>
+<text x="${n1(handleX)}" y="244" font-size="13" fill="#8a8a8a" textLength="${n1(handleW)}">${esc(HANDLE)}</text>
+<rect class="bl" x="${n1(handleX + handleW + 5)}" y="233" width="7" height="13" fill="${RED}"/>
+<circle cx="${CX}" cy="${CY}" r="${DISC + 3}" fill="${BG}"/>
+<g transform="${GRID}">
+<g class="q0" clip-path="url(#w0)">
+${digits}
+</g>
+<g class="q1" clip-path="url(#w1)">${pictureSvg(triangleFace())}</g>
+<g class="q2" clip-path="url(#w2)">
+${rings}
+</g>
+<g class="q3">
+${scanBar()}</g>
+</g>
+${front.join('\n')}
 </g>
 </svg>
 `;
@@ -494,10 +629,9 @@ ${frames.join('\n')}
 
 // ---- run -------------------------------------------------------------------
 const started = Date.now();
-const frames = [];
-for (let i = 0; i < FRAMES; i++) frames.push(frameGroup(i));
+const frames = Array.from({ length: FRAMES }, (_, i) => frameGroups(i));
 
-const svg = buildSvg(frames);
+const svg = buildSvg(frames.map((f) => f.back), frames.map((f) => f.front));
 const file = join(HERE, 'assets', 'banner.svg');
 mkdirSync(dirname(file), { recursive: true });
 writeFileSync(file, svg);
@@ -505,13 +639,5 @@ console.log(`${file}  ${(svg.length / 1024).toFixed(0)} KB`);
 console.log(`${FRAMES} frames, ${LOOP}s loop, rendered in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
 if (process.argv.includes('--ascii')) {
-  for (const i of [5, 30, 55, 80]) {
-    const a = renderAscii(scene(i / FRAMES));
-    console.log(`\n--- frame ${i} ---`);
-    for (let r = 0; r < ROWS; r++) {
-      let line = '';
-      for (let c = 0; c < COLS; c++) line += [a.hi, a.sp, a.main].map((g) => g[r][c]).find((ch) => ch !== ' ') ?? ' ';
-      console.log(line);
-    }
-  }
+  console.log(triangleFace().chars.join('\n'));
 }
