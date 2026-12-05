@@ -1,19 +1,26 @@
 // Generates the animated profile banner (assets/banner.svg).
 //
 // Five things move, all on one 8 s loop:
-//   - the profile picture in ASCII, redrawn by a scan bar as digits, triangles and rings
-//   - a wireframe cage rotating around it
-//   - a tesseract (4D cube) turning itself inside out, one of its cells in red
-//   - four small wireframe solids, taking turns in red
+//   - a tesseract (4D cube) in the middle, turning itself inside out, with one
+//     of its cells in lit red glass
+//   - a row of three small solids that keep turning into one another: a red
+//     playhead steps along the row, and the solid it lands on morphs
+//   - a shard either side of the tesseract: an irregular solid of triangles
+//     that turns and, on every beat, reshapes itself into a different form
+//   - a field of slowly turning solids round them, at three distances: small
+//     and faint far away, sharp in the middle, large and out of focus up close
 //   - a giant wireframe globe turning behind everything, with nodes on its grid
+//
+// The loop has four beats, one per quarter turn of the tesseract. The playhead
+// crosses the row once per beat, so the row and the tesseract keep time.
 //
 // Every frame is pre-rendered here and packed into one SVG; CSS inside the
 // SVG flips through the frames, so it animates on GitHub with no JavaScript.
 //
 //   node gen.mjs            write assets/banner.svg
-//   node gen.mjs --ascii    also print a few frames to the terminal
+//   node gen.mjs --stats    also print what the bytes are spent on
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,301 +32,75 @@ const HANDLE = '@rgdexciv';
 // ---- colour ----------------------------------------------------------------
 const BG = '#0a0a0b';
 const WHITE = '#f5f5f5';
-const RED = '#e8262b';
+const RED = '#d65c61';             // a soft red: the one accent
+const RED_PALE = '#e9959a';        // the same red, lighter, for nodes and hidden edges
 
 // ---- layout ----------------------------------------------------------------
-const W = 880, H = 360;            // SVG viewBox
-const COLS = 100, ROWS = 60;       // ASCII grid
-// The portrait's type is tiny. It is set as 10px type and scaled down, because
-// browsers can enforce a minimum font size that would wreck 5px type.
-const CELL_W = 6, CELL_H = 10;     // one character cell, in the portrait's own units
-const ZOOM = 0.5;                  // portrait units to px
-const CW = CELL_W * ZOOM, CH = CELL_H * ZOOM;
-const CX = 237, CY = 180;          // centre of the portrait and its cage
-const OX = CX - (COLS * CW) / 2;   // top-left of the grid
-const OY = CY - (ROWS * CH) / 2;
-const SCALE = 110;                 // cage: px per world unit
-const CAM = 4.6;                   // cage: camera distance
-const COLX = 664;                  // centre line of the right-hand column
+const W = 880, H = 484;            // SVG viewBox
+const MID = W / 2;                 // everything is centred on this line
+const TESS_CY = 176, TESS_R = 142, RING_R = 160;
+const HANDLE_Y = 366;              // baseline of the handle
+const ROW_Y = 414, ROW_R = 30, ROW_GAP = 118;
+const SLOTS = 3;                   // how many solids the row shows at once
+const FLOOR = ROW_Y + 35;          // the row is mirrored in a floor at this height
 
 // ---- timing ----------------------------------------------------------------
-const FRAMES = 100;
-const DT = 0.08;                   // seconds per frame (12.5 fps)
-const LOOP = FRAMES * DT;          // 8 s
+const FRAMES = 128;
+const LOOP = 8;                    // seconds
+const DT = LOOP / FRAMES;          // seconds per frame (16 fps)
+const GLOBE_EVERY = 2;             // the globe is slow, so it is redrawn every 2nd frame
+const BEAT = LOOP / 4;             // one quarter turn of the tesseract
+const STEP = BEAT / SLOTS;         // how long the playhead rests on one solid
 const TAU = 2 * Math.PI;
-const SLOT = 4;                    // seconds each form of the portrait gets
-const SWEEP = 1.6;                 // seconds the bar takes to redraw it
-const CYCLE = 4 * SLOT;            // digits, triangles, digits, rings
 
-const RAMP = ' .:-~=+*x#%@';
-
-// ---- portrait --------------------------------------------------------------
-// assets/avatar.pgm is the GitHub profile picture as a small greyscale image.
-// To refresh it after changing the picture:
-//   curl -sL -o avatar.jpg https://github.com/rgdexciv.png
-//   ffmpeg -i avatar.jpg -vf "scale=192:192:flags=lanczos,format=gray" -frames:v 1 assets/avatar.pgm
-//
-// The face is never a still picture. A bar sweeps down it every SLOT seconds
-// and redraws it in another form: digits that keep changing, then a mosaic of
-// triangles, then digits again, then rings that travel outwards.
-function readPgm(file) {
-  const buf = readFileSync(file);
-  let p = 0;
-  const token = () => {
-    while (buf[p] === 0x23 || buf[p] <= 0x20) {          // '#' comment or whitespace
-      if (buf[p] === 0x23) while (buf[p] !== 0x0a) p++;
-      p++;
-    }
-    let s = '';
-    while (buf[p] > 0x20) s += String.fromCharCode(buf[p++]);
-    return s;
-  };
-  if (token() !== 'P5') throw new Error(`${file}: not a binary PGM`);
-  const w = +token(), h = +token(), max = +token();
-  p++;                                                   // one whitespace byte, then pixels
-  const px = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) px[i] = buf[p + i] / max;
-  return { w, h, px };
-}
-
+// ---- vectors ---------------------------------------------------------------
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const mix = (a, b, s) => [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s];
+const norm = ([x, y, z]) => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
+const centre = (pts) => scale(pts.reduce((sum, p) => [sum[0] + p[0], sum[1] + p[1], sum[2] + p[2]], [0, 0, 0]), 1 / pts.length);
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
+const mod = (a, n) => ((a % n) + n) % n;
+const smooth = (u) => u * u * (3 - 2 * u);
 
-// Three box-blur passes, which is close to a gaussian.
-function blur(src, w, h, radius) {
-  const span = 2 * radius + 1;
-  const edge = (i, n) => Math.min(n - 1, Math.max(0, i));
-  let a = Float32Array.from(src), b = new Float32Array(w * h);
-  for (let pass = 0; pass < 3; pass++) {
-    for (let y = 0; y < h; y++) {
-      let sum = 0;
-      for (let x = -radius; x <= radius; x++) sum += a[y * w + edge(x, w)];
-      for (let x = 0; x < w; x++) {
-        b[y * w + x] = sum / span;
-        sum += a[y * w + edge(x + radius + 1, w)] - a[y * w + edge(x - radius, w)];
-      }
-    }
-    for (let x = 0; x < w; x++) {
-      let sum = 0;
-      for (let y = -radius; y <= radius; y++) sum += b[edge(y, h) * w + x];
-      for (let y = 0; y < h; y++) {
-        a[y * w + x] = sum / span;
-        sum += b[edge(y + radius + 1, h) * w + x] - b[edge(y - radius, h) * w + x];
-      }
-    }
-  }
-  return a;
-}
+// Rotate about Y then X.
+const spin = ([x, y, z], ay, ax) => {
+  const ca = Math.cos(ay), sa = Math.sin(ay), cb = Math.cos(ax), sb = Math.sin(ax);
+  const x1 = ca * x + sa * z, z1 = -sa * x + ca * z;
+  return [x1, cb * y - sb * z1, sb * y + cb * z1];
+};
 
-const DISC = 150;                  // portrait radius, px
-const TONES = [0.3, 0.52, 0.76];   // brightness steps between the four greys
-const LOCAL = 0.35;                // how much local contrast to add
-const CROP = { x: 0.54, y: 0.4, r: 0.38 };   // circle of the picture to draw: centre and radius, 0..1
-const FACE = { x: 0.5, y: 0.36 };  // where the face is in the picture, 0..1
-const SPOT = 0.85;                 // how far the background is dimmed away from the face
-const EQUAL = 0.45;                // how strongly tones are spread out (0 = as shot, 1 = fully even)
-const GRID = `translate(${OX} ${OY}) scale(${ZOOM})`;   // places the portrait's units on the banner
-const FULL_W = COLS * CELL_W, FULL_H = ROWS * CELL_H;   // the portrait's size in its own units
+// Rotate about any axis (a unit vector).
+const turn = (p, axis, angle) => {
+  const c = Math.cos(angle), s = Math.sin(angle), along = dot(axis, p) * (1 - c), x = cross(axis, p);
+  return [p[0] * c + x[0] * s + axis[0] * along, p[1] * c + x[1] * s + axis[1] * along, p[2] * c + x[2] * s + axis[2] * along];
+};
 
-// Brightness of the picture at every cell, 0..1; NaN outside the circle that
-// GitHub crops profile pictures to.
-const FACE_MAP = (() => {
-  const { w, h, px } = readPgm(join(HERE, 'assets', 'avatar.pgm'));
-  const sorted = Float32Array.from(px).sort();
-  const lo = sorted[Math.floor(sorted.length * 0.02)], hi = sorted[Math.floor(sorted.length * 0.98)];
-  const lum = px.map((v) => clamp01((v - lo) / (hi - lo)));
-  // A little local contrast, then a spotlight on the face so the background
-  // falls away, then spread the tones so no single grey dominates.
-  const soft = blur(lum, w, h, 24);
-  const lit = lum.map((v, i) => {
-    const d = Math.hypot((i % w) / w - FACE.x, Math.floor(i / w) / h - FACE.y);
-    const k = clamp01((d - 0.17) / 0.28);
-    return clamp01(v + LOCAL * (v - soft[i])) * (1 - SPOT * k * k * (3 - 2 * k));
-  });
-  const inCrop = (i) => Math.hypot((i % w) / w - CROP.x, Math.floor(i / w) / h - CROP.y) <= CROP.r;
-  const ranked = lit.filter((_, i) => inCrop(i)).sort();
-  const rank = (v) => {
-    let a = 0, b = ranked.length;
-    while (a < b) { const m = (a + b) >> 1; if (ranked[m] < v) a = m + 1; else b = m; }
-    return a / ranked.length;
-  };
-  const img = lit.map((v) => EQUAL * rank(v) + (1 - EQUAL) * v);
-
-  const at = (x, y) => {
-    const x0 = Math.max(0, Math.min(w - 2, Math.floor(x))), y0 = Math.max(0, Math.min(h - 2, Math.floor(y)));
-    const fx = x - x0, fy = y - y0, i = y0 * w + x0;
-    return (img[i] * (1 - fx) + img[i + 1] * fx) * (1 - fy) + (img[i + w] * (1 - fx) + img[i + w + 1] * fx) * fy;
-  };
-
-  const SX = 3, SY = 4;
-  const map = new Float32Array(COLS * ROWS).fill(NaN);
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    let n = 0, sum = 0;
-    for (let sy = 0; sy < SY; sy++) for (let sx = 0; sx < SX; sx++) {
-      const dx = (c + (sx + 0.5) / SX - COLS / 2) * CW, dy = (r + (sy + 0.5) / SY - ROWS / 2) * CH;
-      if (dx * dx + dy * dy > DISC * DISC) continue;
-      sum += at((CROP.x + (dx / DISC) * CROP.r) * (w - 1), (CROP.y + (dy / DISC) * CROP.r) * (h - 1));
-      n++;
-    }
-    if (n >= (SX * SY) / 2) map[r * COLS + c] = Math.pow(sum / n, 0.8);   // 0.8 lifts the mid-tones
-  }
-  return map;
-})();
-
-const toneOf = (v) => TONES.filter((step) => v > step).length;
-const fromCentre = (c, r) => [(c + 0.5 - COLS / 2) * CW, (r + 0.5 - ROWS / 2) * CH];   // px
-
-// Builds one picture. `cell(c, r, v)` is asked about every cell inside the
-// circle and returns { ch, tone } or null to leave it empty.
-function picture(cell) {
-  const chars = [], tone = [];
-  for (let r = 0; r < ROWS; r++) {
-    let line = '';
-    const tones = [];
-    for (let c = 0; c < COLS; c++) {
-      const v = FACE_MAP[r * COLS + c];
-      const got = Number.isNaN(v) ? null : cell(c, r, v);
-      line += got ? got.ch : ' ';
-      tones.push(got ? got.tone : 0);
-    }
-    chars.push(line); tone.push(tones);
-  }
-  return { chars, tone };
-}
-
-// The face written in digits: brighter skin gets heavier digits. Each call
-// picks different ones, so showing several in turn makes the numbers flicker.
-const DIGITS = ['1:.', '714', '23569', '8069'];
-function digitFace(rnd) {
-  return picture((c, r, v) => {
-    if (v < 0.07) return null;
-    const tone = toneOf(v), set = DIGITS[tone];
-    return { ch: set[Math.floor(rnd() * set.length)], tone };
-  });
-}
-
-// The face as a mosaic: every triangle pulls the picture under it towards its
-// average brightness, and the triangle edges are drawn one grey lighter.
-const TRI_SIDE = 24;               // px
-const TRI_EDGE = 0.09;             // edge thickness, as a fraction of a triangle
-const TRI_FLAT = 0.45;             // 0 = the plain picture, 1 = every triangle one flat grey
-function triangleFace() {
-  const rise = (TRI_SIDE * Math.sqrt(3)) / 2;
-  const locate = (c, r) => {
-    const [x, y] = fromCentre(c, r);
-    const v = y / rise, u = x / TRI_SIDE - v / 2;
-    const fu = u - Math.floor(u), fv = v - Math.floor(v), upper = fu + fv > 1;
-    // distance to each of the three edges; they run flat, down-right, down-left
-    const d = upper ? [1 - fv, 1 - fu, fu + fv - 1] : [fv, fu, 1 - fu - fv];
-    const near = d.indexOf(Math.min(...d));
-    return { id: `${Math.floor(u)},${Math.floor(v)},${upper}`, edge: d[near] < TRI_EDGE ? '-\\/'[near] : '' };
-  };
-  const total = new Map();
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    const v = FACE_MAP[r * COLS + c];
-    if (Number.isNaN(v)) continue;
-    const { id } = locate(c, r);
-    const t = total.get(id) ?? { sum: 0, n: 0 };
-    t.sum += v; t.n++;
-    total.set(id, t);
-  }
-  return picture((c, r, v) => {
-    const { id, edge } = locate(c, r);
-    const t = total.get(id), tone = toneOf(TRI_FLAT * (t.sum / t.n) + (1 - TRI_FLAT) * v);
-    if (edge) return { ch: edge, tone: Math.min(3, tone + 1) };
-    return tone ? { ch: ' :+#'[tone], tone } : null;
-  });
-}
-
-// The face engraved in rings around the centre: the brighter the picture, the
-// thicker the ring. `phase` (0..1) moves every ring outwards by that share of
-// the gap, so stepping it makes them travel.
-const RING_GAP = 18;               // px between rings
-const RING_MIN = 0.22;             // thinnest ring, as a share of the gap
-function ringFace(phase) {
-  const NX = 3, NY = 5;
-  return picture((c, r, v) => {
-    const [x, y] = fromCentre(c, r);
-    let inked = 0;
-    for (let sy = 0; sy < NY; sy++) for (let sx = 0; sx < NX; sx++) {
-      const turn = Math.hypot(x + ((sx + 0.5) / NX - 0.5) * CW, y + ((sy + 0.5) / NY - 0.5) * CH) / RING_GAP - phase;
-      if (Math.abs(2 * (turn - Math.floor(turn)) - 1) < RING_MIN + (1 - RING_MIN) * v) inked++;
-    }
-    if (inked < (NX * NY) / 2) return null;
-    // draw each ring with the stroke that follows it at this angle
-    let a = Math.atan2(y, x);
-    if (a < 0) a += Math.PI;
-    const k = Math.PI / 8;
-    const ch = a < k || a >= 7 * k ? '|' : a < 3 * k ? '/' : a < 5 * k ? '-' : '\\';
-    return { ch, tone: toneOf(v) };
-  });
-}
-
-// A picture as SVG: one group of text rows per grey.
-const pictureSvg = (pic) =>
-  [0, 1, 2, 3]
-    .map((level) => rows(`p${level}`, pic.chars.map((line, r) => [...line].map((ch, c) => (pic.tone[r][c] === level ? ch : ' ')).join(''))))
-    .join('');
-
-// Several versions of a picture shown in turn, `hold` seconds each.
-const cycle = (cls, pics, hold) =>
-  pics
-    .map((pic, i) => `<g class="${cls}${i ? '' : ' v0'}"${i ? ` style="animation-delay:${+(i * hold).toFixed(2)}s"` : ''}>${pictureSvg(pic)}</g>`)
-    .join('\n');
-
-// The window a form of the portrait is seen through over one CYCLE: a list of
-// [time 0..1, top, height]. Growing from the top is the bar drawing it in;
-// shrinking towards the bottom is the bar drawing the next form over it.
-function wipe(id, keys, startHeight) {
-  const anim = (attr, col) =>
-    `<animate attributeName="${attr}" dur="${CYCLE}s" repeatCount="indefinite" keyTimes="${keys.map((k) => +k[0].toFixed(4)).join(';')}" values="${keys.map((k) => k[col]).join(';')}"/>`;
-  return `<clipPath id="${id}"><rect width="${FULL_W}" height="${startHeight}">${anim('y', 1)}${anim('height', 2)}</rect></clipPath>`;
-}
-
-const SWEPT = SWEEP / CYCLE;       // share of the cycle one sweep takes
-const WIPES =
-  wipe('w0', [[0, 0, 0], [SWEPT, 0, FULL_H], [0.25, 0, FULL_H], [0.25 + SWEPT, FULL_H, 0], [0.5, 0, 0], [0.5 + SWEPT, 0, FULL_H], [0.75, 0, FULL_H], [0.75 + SWEPT, FULL_H, 0], [1, 0, 0]], FULL_H) +
-  wipe('w1', [[0, 0, 0], [0.25, 0, 0], [0.25 + SWEPT, 0, FULL_H], [0.5, 0, FULL_H], [0.5 + SWEPT, FULL_H, 0], [1, 0, 0]], 0) +
-  wipe('w2', [[0, 0, FULL_H], [SWEPT, FULL_H, 0], [0.75, 0, 0], [0.75 + SWEPT, 0, FULL_H], [1, 0, FULL_H]], 0);
-
-// While the bar is redrawing the portrait, the rows at its edge show random
-// hex digits: three rows in red, with three white rows trailing above them.
-// The bar is timed the same way as the wipes (SMIL, not the CSS frame loop),
-// so the two share one clock and the bar always sits on the wipe's edge.
-const HEX = '0123456789ABCDEF';
-const BAR_STEP = 0.08;             // seconds the bar rests at each position
-function scanBar() {
-  const rnd = rng(5);
-  const steps = Math.round(SWEEP / BAR_STEP);
-  const noise = (r) => {
-    const half = Math.sqrt(Math.max(0, DISC * DISC - ((r + 0.5 - ROWS / 2) * CH) ** 2)) / CW;
-    let line = '';
-    for (let c = 0; c < COLS; c++) line += Math.abs(c + 0.5 - COLS / 2) > half ? ' ' : HEX[Math.floor(rnd() * 16)];
-    return line;
-  };
-  const band = (cls, from, to) => rows(cls, Array.from({ length: ROWS }, (_, r) => (r >= from && r <= to ? noise(r) : '')));
-  const share = (k) => +((k * BAR_STEP) / SLOT).toFixed(4);
-  let out = '';
-  for (let k = 0; k < steps; k++) {
-    const lead = Math.floor((k / steps) * ROWS);
-    const when = k
-      ? `keyTimes="0;${share(k)};${share(k + 1)}" values="hidden;visible;hidden"`
-      : `keyTimes="0;${share(1)}" values="visible;hidden"`;
-    out +=
-      `<g visibility="hidden"><animate attributeName="visibility" dur="${SLOT}s" repeatCount="indefinite" calcMode="discrete" ${when}/>` +
-      `${band('xw', lead - 3, lead - 1)}${band('xr', lead, lead + 2)}</g>\n`;
-  }
-  return out;
-}
-
-// ---- wireframe helpers -----------------------------------------------------
-const norm = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
+// ---- drawing helpers -------------------------------------------------------
 const n1 = (v) => String(Math.round(v * 10) / 10);
-const seg = (a, b) => `M${n1(a[0])} ${n1(a[1])}L${n1(b[0])} ${n1(b[1])}`;
-const square = (x, y, s) => `M${n1(x - s / 2)} ${n1(y - s / 2)}h${s}v${s}h-${s}z`;
 
+// A line from a to b, written as a start and an offset to keep the file small.
+// `grid` is how many steps a pixel is cut into: 10 for sharp lines, 1 where the
+// line is faint or blurred and whole pixels will do.
+function seg(a, b, grid = 10) {
+  const x = Math.round(a[0] * grid), y = Math.round(a[1] * grid);
+  const dx = Math.round(b[0] * grid) - x, dy = Math.round(b[1] * grid) - y;
+  return `M${x / grid} ${y / grid}l${dx / grid}${dy < 0 ? '' : ' '}${dy / grid}`;
+}
+const poly = (pts, grid = 10) => `M${pts.map((p) => `${Math.round(p[0] * grid) / grid} ${Math.round(p[1] * grid) / grid}`).join('L')}z`;
+const square = (x, y, s) => `M${n1(x - s / 2)} ${n1(y - s / 2)}h${n1(s)}v${n1(s)}h-${n1(s)}z`;
+
+// Light comes from the upper left, in front. A face is put in one of three
+// shades by how squarely it faces the light.
+const LIGHT = norm([-0.5, 0.75, 0.55]);
+const shade = (normal) => { const l = dot(normal, LIGHT); return l < 0.3 ? 0 : l < 0.65 ? 1 : 2; };
+
+// ---- solids ----------------------------------------------------------------
 // A convex solid from its vertices: scaled to radius 1, edges = closest pairs.
 function makeSolid(verts) {
-  const v = verts.map(([x, y, z]) => norm(x, y, z));
+  const v = verts.map(norm);
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   let shortest = Infinity;
   for (let i = 0; i < v.length; i++) for (let j = i + 1; j < v.length; j++) shortest = Math.min(shortest, dist(v[i], v[j]));
@@ -341,101 +122,194 @@ const DODECA = makeSolid([
 ]);
 const ICOSA = makeSolid(signs.flatMap((a) => signs.flatMap((b) => [[0, a, b * PHI], [a, b * PHI, 0], [b * PHI, 0, a]])));
 
-// Rotate about Y then X.
-const spin = ([x, y, z], ay, ax) => {
-  const ca = Math.cos(ay), sa = Math.sin(ay), cb = Math.cos(ax), sb = Math.sin(ax);
-  const x1 = ca * x + sa * z, z1 = -sa * x + ca * z;
-  return [x1, cb * y - sb * z1, sb * y + cb * z1];
-};
+// ---- morphing --------------------------------------------------------------
+// One solid turns into another through their Minkowski blend: every point of
+// (1 - s) A + s B. At s = 0 that is A and at s = 1 it is B; in between it is a
+// solid whose faces are A's faces shrinking, B's faces growing out of A's
+// corners, and a strip of parallelograms joining them. Nothing pops in or out.
+//
+// The faces and edges of the blend are the same for every s strictly between
+// 0 and 1, so they are worked out once per pair. Each corner of the blend is
+// a corner of A plus a corner of B, and is stored as that pair of indices.
 
-// ---- cage around the portrait ----------------------------------------------
-// Edges are split into a far set (drawn faint) and a near set, which is what
-// sells the depth.
-function cagePaths(t) {
-  const R = 1.42;
-  const pts = ICOSA.v.map((p) => {
-    const [x, y, z] = spin(p.map((c) => c * R), -TAU * t + 0.4, 0.42 + 0.2 * Math.cos(TAU * t));
-    const k = CAM / (CAM - z);
-    return [CX + x * k * SCALE, CY - y * k * SCALE, z];
-  });
-  let back = '', front = '', nodes = '';
-  for (const [i, j] of ICOSA.edges) {
-    if (pts[i][2] + pts[j][2] < 0) back += seg(pts[i], pts[j]); else front += seg(pts[i], pts[j]);
+// Convex hull of 2D points, corners only (nothing lying along an edge).
+function hull2d(points) {
+  const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const turn = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = (list) => {
+    const h = [];
+    for (const p of list) {
+      while (h.length >= 2 && turn(h[h.length - 2], h[h.length - 1], p) <= 1e-9) h.pop();
+      h.push(p);
+    }
+    h.pop();
+    return h;
+  };
+  return [...half(sorted), ...half(sorted.reverse())];
+}
+
+function topology(A, B) {
+  // A face of the blend is square to two edges, each from A or from B, so the
+  // cross products of all edge directions cover every face there can be.
+  const dirs = [];
+  for (const solid of A === B ? [A] : [A, B]) for (const [i, j] of solid.edges) {
+    const d = norm(sub(solid.v[i], solid.v[j]));
+    if (!dirs.some((e) => Math.abs(dot(e, d)) > 1 - 1e-9)) dirs.push(d);
   }
-  for (const [x, y, z] of pts) if (z >= 0) nodes += square(x, y, 3);
-  return { back, front, nodes };
+  const normals = new Map();
+  for (let i = 0; i < dirs.length; i++) for (let j = i + 1; j < dirs.length; j++) {
+    const c = cross(dirs[i], dirs[j]);
+    if (Math.hypot(...c) < 1e-9) continue;
+    for (const sign of [1, -1]) {
+      const n = norm(scale(c, sign));
+      normals.set(n.map((v) => Math.round(v * 1e6)).join(','), n);
+    }
+  }
+
+  const ids = new Map(), verts = [], faces = [], edges = new Map();
+  const furthest = (solid, n) => {
+    const reach = solid.v.map((p) => dot(p, n)), most = Math.max(...reach);
+    return reach.flatMap((r, i) => (r > most - 1e-9 ? [i] : []));
+  };
+  for (const n of normals.values()) {
+    const fromA = furthest(A, n), fromB = furthest(B, n);
+    if (fromA.length * fromB.length < 3) continue;
+    const u = norm(cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), v = cross(n, u);
+    const flat = [];
+    for (const i of fromA) for (const j of fromB) {
+      const p = mix(A.v[i], B.v[j], 0.5);
+      flat.push({ x: Math.round(dot(p, u) * 1e9) / 1e9, y: Math.round(dot(p, v) * 1e9) / 1e9, pair: [i, j] });
+    }
+    const corners = hull2d(flat);
+    if (corners.length < 3) continue;
+    const loop = corners.map(({ pair }) => {
+      const key = pair.join(',');
+      if (!ids.has(key)) { ids.set(key, verts.length); verts.push(pair); }
+      return ids.get(key);
+    });
+    loop.forEach((a, k) => {
+      const b = loop[(k + 1) % loop.length], key = a < b ? `${a},${b}` : `${b},${a}`;
+      if (!edges.has(key)) edges.set(key, { a, b, faces: [] });
+      edges.get(key).faces.push(faces.length);
+    });
+    faces.push({ n, loop });
+  }
+  for (const e of edges.values()) if (e.faces.length !== 2) throw new Error('blend: an edge does not join two faces');
+  return { A, B, verts, faces, edges: [...edges.values()] };
+}
+
+// The row, in the order the solids hand their shapes along it.
+const ROW = [TETRA, CUBE, OCTA, DODECA];
+const PURE = ROW.map((s) => topology(s, s));
+const BLEND = ROW.map((a) => ROW.map((b) => (a === b ? null : topology(a, b))));
+
+// ---- drawing a solid -------------------------------------------------------
+const CAM = 3.4;                   // camera distance for the small solids, in radii
+const blank = () => ({ fill: ['', '', ''], back: '', front: '', outline: '' });
+
+// A mesh is corners (`pts`), faces ({ n: outward normal, loop: corner indices })
+// and edges ({ a, b, faces: the two faces it joins }).
+
+// The blend of a pair of solids at s (0..1), kept the size of a solid.
+function blendMesh(topo, s = 0) {
+  const pts = topo.verts.map(([i, j]) => mix(topo.A.v[i], topo.B.v[j], s));
+  const reach = Math.max(...pts.map((p) => Math.hypot(...p)));
+  return { pts: pts.map((p) => scale(p, 1 / reach)), faces: topo.faces, edges: topo.edges };
+}
+
+// Adds one convex mesh to `to`: its lit faces in three shades, the edges
+// hidden behind it, the edges in front, and its outline. `orient` turns it to
+// face the way it should, and `size`, `cx` and `cy` place it on the banner.
+// `faint` leaves out the faces and the hidden edges, for solids too small or
+// too far away to show them. `creases` makes an edge fainter the flatter the
+// fold it sits on, and leaves it out when the fold is all but flat.
+const FLAT = Math.cos((4 * Math.PI) / 180), GENTLE = Math.cos((12 * Math.PI) / 180);
+function drawMesh(to, mesh, { orient, size, cx, cy, grid = 10, faint = false, creases = false }) {
+  const eye = [0, 0, CAM];
+  const pts = mesh.pts.map(orient);
+  const flat = pts.map(([x, y, z]) => { const k = CAM / (CAM - z); return [cx + x * k * size, cy - y * k * size]; });
+
+  const facing = mesh.faces.map(({ n, loop }) => {
+    const normal = orient(n);
+    const seen = dot(normal, sub(eye, pts[loop[0]])) > 0;
+    if (seen && !faint) {
+      const corners = loop.map((i) => flat[i]);
+      let area = 0;
+      corners.forEach((p, i) => { const q = corners[(i + 1) % corners.length]; area += p[0] * q[1] - q[0] * p[1]; });
+      if (Math.abs(area) > 1) to.fill[shade(normal)] += poly(corners, grid);
+    }
+    return seen;
+  });
+  for (const { a, b, faces } of mesh.edges) {
+    if (Math.hypot(flat[a][0] - flat[b][0], flat[a][1] - flat[b][1]) < 0.4) continue;
+    const fold = creases && faces.length === 2 ? dot(mesh.faces[faces[0]].n, mesh.faces[faces[1]].n) : 0;
+    if (fold > FLAT) continue;
+    const seen = faces.length === 2 ? facing[faces[0]] + facing[faces[1]] : 1;
+    if (!seen && faint) continue;
+    to[seen === 1 ? 'outline' : seen === 2 && fold <= GENTLE ? 'front' : 'back'] += seg(flat[a], flat[b], grid);
+  }
 }
 
 // ---- row of small solids ---------------------------------------------------
-const ROW = [TETRA, CUBE, OCTA, DODECA];
-const ROW_Y = 290, ROW_R = 20, ROW_GAP = 62;
+// The row is a sequencer with SLOTS places. A red playhead rests on each
+// place for STEP seconds and crosses the row once per beat. While it rests on
+// a solid, that solid turns into the shape its left-hand neighbour had, with a
+// quarter turn and a small swell. So the shapes travel along the row with the
+// playhead, one place per beat.
+//
+// Four shapes take turns in the three places: the one not on show waits off
+// the left-hand end and comes in there. After four beats every place has had
+// all four and everything is back where it began.
+//
+// Between their turns the solids rotate as one.
+const ROW_KICK = TAU / 4;          // extra turn a solid makes while it morphs
+const ROW_SWELL = 0.12;            // how much it grows at the middle of the morph
+const ROW_BOB = 2;                 // px the row floats up and down, as a travelling wave
 
-// Each solid tumbles its own way. `active` is drawn red.
-function solidPaths(t, active) {
-  let back = '', front = '', red = '';
-  ROW.forEach((s, k) => {
-    const dirY = k % 2 ? -1 : 1, dirX = k === 2 ? -1 : 1;
-    const cx = COLX + (k - (ROW.length - 1) / 2) * ROW_GAP;
-    const pts = s.v.map((p) => {
-      const [x, y, z] = spin(p, dirY * TAU * t + k * 0.9, dirX * TAU * t + 0.5 + k * 0.7);
-      const kk = 3.4 / (3.4 - z);
-      return [cx + x * kk * ROW_R, ROW_Y - y * kk * ROW_R, z];
-    });
-    for (const [i, j] of s.edges) {
-      const d = seg(pts[i], pts[j]);
-      if (pts[i][2] + pts[j][2] < 0) back += d;
-      else if (k === active) red += d;
-      else front += d;
-    }
-  });
-  return { back, front, red };
+// Everything about one solid at time `sec`.
+function rowSolid(k, sec) {
+  const local = sec - k * STEP;                  // time since this solid's first turn
+  const beat = Math.floor(local / BEAT);
+  const u = Math.min(1, (local - beat * BEAT) / STEP);     // 0..1 through the morph, then 1
+  const s = smooth(u);
+  const from = mod(k - beat, ROW.length), to = mod(k - beat - 1, ROW.length);
+  const topo = s <= 0 ? PURE[from] : s >= 1 ? PURE[to] : BLEND[from][to];
+  const t = sec / LOOP;
+  return {
+    topo,
+    s: s >= 1 ? 0 : s,
+    active: u < 1,
+    yaw: TAU * t + ROW_KICK * (beat + s),
+    pitch: 0.5 + 0.12 * Math.sin(2 * TAU * t),
+    size: ROW_R * (1 + ROW_SWELL * Math.sin(Math.PI * u)),
+    cx: MID + (k - (SLOTS - 1) / 2) * ROW_GAP,
+    cy: ROW_Y + ROW_BOB * Math.sin(TAU * (2 * t - k / SLOTS)),
+  };
 }
 
-// ---- tesseract -------------------------------------------------------------
-// A 4D cube: 16 corners, 32 edges. Turning it in the x-w plane folds one cubic
-// cell through the others, so the red cell swells from inner to outer and back.
-const TESS = Array.from({ length: 16 }, (_, i) => [1, 2, 4, 8].map((b) => (i & b ? 1 : -1)));
-const TESS_EDGES = [];
-for (let i = 0; i < 16; i++) for (const b of [1, 2, 4, 8]) if (!(i & b)) TESS_EDGES.push([i, i | b]);
-const TESS_CY = 126, TESS_R = 70, RING_R = 86;
-const D4 = 2.8, D3 = 9;            // 4D and 3D camera distances
-
-function tessPoints(t) {
-  const a = TAU * t, ca = Math.cos(a), sa = Math.sin(a);
-  return TESS.map(([x, y, z, w]) => {
-    const x1 = ca * x - sa * w, w1 = sa * x + ca * w;
-    const k4 = D4 / (D4 - w1);
-    const [px, py, pz] = spin([x1 * k4, y * k4, z * k4], 0.55 + 0.25 * Math.sin(a), 0.42);
-    const k3 = D3 / (D3 - pz);
-    return [px * k3, py * k3, pz];
-  });
-}
-
-// Scale by the largest reach over the whole loop, so it always fits its ring.
-const TESS_FIT = (() => {
-  let reach = 0;
-  for (let i = 0; i < FRAMES; i++) for (const [x, y] of tessPoints(i / FRAMES)) reach = Math.max(reach, Math.hypot(x, y));
-  return TESS_R / reach;
-})();
-
-function tessPaths(t) {
-  const pts = tessPoints(t).map(([x, y, z]) => [COLX + x * TESS_FIT, TESS_CY - y * TESS_FIT, z]);
-  const inRed = (i) => (i & 8) !== 0;
-  let back = '', front = '', red = '', nodes = '', redNodes = '';
-  for (const [i, j] of TESS_EDGES) {
-    const d = seg(pts[i], pts[j]);
-    if (inRed(i) && inRed(j)) red += d;
-    else if (pts[i][2] + pts[j][2] < 0) back += d;
-    else front += d;
+// The row at time `sec`. `red` holds the solid under the playhead.
+function rowPaths(sec) {
+  const out = { white: blank(), red: blank() };
+  for (let k = 0; k < SLOTS; k++) {
+    const { topo, s, active, yaw, pitch, size, cx, cy } = rowSolid(k, sec);
+    drawMesh(active ? out.red : out.white, blendMesh(topo, s), { orient: (p) => spin(p, yaw, pitch), size, cx, cy });
   }
-  pts.forEach(([x, y], i) => {
-    if (inRed(i)) redNodes += square(x, y, 4); else nodes += square(x, y, 3.4);
-  });
-  return { back, front, red, nodes, redNodes };
+  return out;
 }
 
-// ---- background: a giant turning globe -------------------------------------
-function rng(seed) {
+// ---- shards either side of the tesseract -----------------------------------
+// Left and right of the tesseract floats a shard: an irregular solid, all
+// triangles, with no symmetry at all. Each one has four forms, a long splinter,
+// a flat slab, a blunt lump and a splinter leaning another way, and takes a new
+// one every beat. The right-hand shard is a different solid and changes half a
+// beat after the left, so the two answer each other.
+//
+// A shard is the convex hull of a handful of points. Each point keeps roughly
+// its own direction in all four forms and slides from one form's position to
+// the next, so the solid deforms instead of scrambling. The hull is found
+// afresh for every frame; when that swaps one fold for another, the fold is
+// flat at that moment and `creases` has already faded it out, so nothing pops.
+function random(seed) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) | 0;
@@ -445,13 +319,223 @@ function rng(seed) {
   };
 }
 
+// Convex hull of a few points in space, as a mesh of triangles. Every three
+// points with all the others on one side of them make a face.
+function hullMesh(pts) {
+  const faces = [], edges = new Map();
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) for (let k = j + 1; k < pts.length; k++) {
+    let n = cross(sub(pts[j], pts[i]), sub(pts[k], pts[i]));
+    if (Math.hypot(...n) < 1e-9) continue;
+    n = norm(n);
+    let above = 0, below = 0;
+    for (let m = 0; m < pts.length; m++) {
+      const d = m === i || m === j || m === k ? 0 : dot(n, sub(pts[m], pts[i]));
+      if (d > 1e-10) above++; else if (d < -1e-10) below++;
+    }
+    if (above && below) continue;
+    const loop = [i, j, k];
+    loop.forEach((a, c) => {
+      const b = loop[(c + 1) % 3], key = a < b ? `${a},${b}` : `${b},${a}`;
+      if (!edges.has(key)) edges.set(key, { a, b, faces: [] });
+      edges.get(key).faces.push(faces.length);
+    });
+    faces.push({ n: above ? scale(n, -1) : n, loop });
+  }
+  return { pts, faces, edges: [...edges.values()] };
+}
+
+const STRETCH = [2.3, 0.36, 1.05, 1.7];        // one form each: splinter, slab, lump, splinter
+const SHARD_POINTS = 16;
+const SHARD_SETTLE = 0.7;                      // share of a beat spent changing form; it holds for the rest
+
+// The four forms of one shard, each a list of points. Every form is scaled to
+// the same average radius, so a splinter reaches further than a lump does and
+// the two look about as heavy.
+const SHARD_MEAN = 0.74, SHARD_REACH = 1.45;
+function shardForms(seed) {
+  const rnd = random(seed);
+  const between = (a, b) => a + (b - a) * rnd();
+  // directions spread evenly round a sphere, then knocked about
+  const dirs = Array.from({ length: SHARD_POINTS }, (_, i) => {
+    const y = 1 - (2 * (i + 0.5)) / SHARD_POINTS, ring = Math.sqrt(1 - y * y), a = i * 2.39996323;
+    return norm([ring * Math.cos(a) + between(-0.35, 0.35), y + between(-0.35, 0.35), ring * Math.sin(a) + between(-0.35, 0.35)]);
+  });
+  return STRETCH.map((stretch) => {
+    const axis = norm([between(-1, 1), between(-1, 1), between(-1, 1)]);
+    const pts = dirs.map((d) => {
+      const p = scale(d, between(0.5, 1));
+      const along = dot(p, axis) * (stretch - 1);            // pull it out, or press it flat, along the axis
+      return [p[0] + axis[0] * along, p[1] + axis[1] * along, p[2] + axis[2] * along];
+    });
+    const radii = pts.map((p) => Math.hypot(...p));
+    const fit = Math.min(SHARD_MEAN / (radii.reduce((a, b) => a + b) / radii.length), SHARD_REACH / Math.max(...radii));
+    return pts.map((p) => scale(p, fit));
+  });
+}
+
+const SHARD_X = 146, SHARD_Y = 176, SHARD_R = 66;
+const SHARDS = [
+  { forms: shardForms(7), cx: SHARD_X, way: 1, lag: 0, yaw: 0.4, pitch: 0.38 },
+  { forms: shardForms(23), cx: W - SHARD_X, way: -1, lag: 0.5, yaw: 2.2, pitch: 0.3 },
+];
+
+// Both shards at loop position t (0..1).
+function shardPaths(t) {
+  const out = blank();
+  for (const { forms, cx, way, lag, yaw, pitch } of SHARDS) {
+    const beats = t * forms.length - lag;
+    const beat = Math.floor(beats), s = smooth(Math.min(1, (beats - beat) / SHARD_SETTLE));
+    const from = forms[mod(beat, forms.length)], to = forms[mod(beat + 1, forms.length)];
+    drawMesh(out, hullMesh(from.map((p, i) => mix(p, to[i], s))), {
+      orient: (p) => spin(p, yaw + way * TAU * t, pitch + 0.12 * Math.sin(TAU * t)),
+      size: SHARD_R,
+      cx,
+      cy: SHARD_Y + 4 * Math.sin(TAU * (t + lag / 2)),
+      grid: 2,
+      creases: true,
+    });
+  }
+  return out;
+}
+
+// ---- field of solids either side --------------------------------------------
+// Round the shards the space left and right holds a few more solids, at three
+// distances. The far ones are small and faint, the middle ones sharp, and the
+// near ones large, low in the corners and out of focus, like things too close
+// to the lens. The right-hand side mirrors the left with different solids.
+//
+// Each turns slowly about its (1, 1, 1) axis. All of these solids look the
+// same after a third of a turn about that axis, so a third of a turn per loop
+// closes the loop while moving at a calm 15 degrees a second.
+const AXIS = norm([1, 1, 1]);
+const FIELD = [
+  // layer, solid on the left, solid on the right, x, y, radius, [yaw, pitch] it is seen from
+  ['mid', OCTA, CUBE, 62, 318, 22, [0.9, 0.5]],
+  ['mid', TETRA, OCTA, 234, 330, 15, [1.7, 0.2]],
+  ['far', CUBE, TETRA, 50, 58, 11, [0.5, 0.6]],
+  ['far', OCTA, CUBE, 246, 44, 9, [2.1, 0.4]],
+  ['near', OCTA, ICOSA, 26, 478, 120, [0.7, 0.45]],
+].flatMap(([layer, left, right, x, y, r, [yaw, pitch]], k) => [
+  { layer, topo: topology(left, left), x, y, r, yaw, pitch, way: 1, phase: k / 5 },
+  { layer, topo: topology(right, right), x: W - x, y, r, yaw: -yaw, pitch, way: -1, phase: k / 5 + 0.5 },
+]);
+
+// The field at loop position t (0..1), one set of paths per layer.
+function fieldPaths(t) {
+  const out = { far: blank(), mid: blank(), near: [] };
+  for (const { layer, topo, x, y, r, yaw, pitch, way, phase } of FIELD) {
+    const to = layer === 'near' ? blank() : out[layer];
+    drawMesh(to, blendMesh(topo), {
+      orient: (p) => spin(turn(p, AXIS, way * (TAU / 3) * t), yaw, pitch),
+      size: r,
+      cx: x,
+      cy: y + 0.07 * r * Math.sin(TAU * (t + phase)),       // each floats a little, the big ones further
+      grid: layer === 'mid' ? 10 : 1,
+      faint: layer === 'far',
+    });
+    if (layer === 'near') out.near.push(to);                // each near solid is blurred on its own
+  }
+  return out;
+}
+
+// ---- tesseract -------------------------------------------------------------
+// A 4D cube: 16 corners, 32 edges. Turning it in the x-w plane folds one cubic
+// cell through the others, so the red cell swells from inner to outer and back.
+// It also drifts a quarter turn about the vertical each loop; a cube looks the
+// same after a quarter turn, so the loop still closes.
+const TESS = Array.from({ length: 16 }, (_, i) => [1, 2, 4, 8].map((b) => (i & b ? 1 : -1)));
+const TESS_EDGES = [];
+for (let i = 0; i < 16; i++) for (const b of [1, 2, 4, 8]) if (!(i & b)) TESS_EDGES.push([i, i | b]);
+const D4 = 2.8, D3 = 7;            // 4D and 3D camera distances
+const DEPTHS = 6;                  // how many steps of brightness the white edges get
+
+// The 16 corners in 3D, before the last perspective step.
+function tessSpace(t) {
+  const a = TAU * t, ca = Math.cos(a), sa = Math.sin(a);
+  return TESS.map(([x, y, z, w]) => {
+    const x1 = ca * x - sa * w, w1 = sa * x + ca * w;
+    const k4 = D4 / (D4 - w1);
+    return spin([x1 * k4, y * k4, z * k4], 0.55 + (TAU / 4) * t, 0.42 + 0.1 * Math.sin(a));
+  });
+}
+
+// Scale by the largest reach over the whole loop, so it always fits its ring;
+// and find how far it reaches towards and away from the viewer.
+const [TESS_FIT, TESS_DEEP] = (() => {
+  let reach = 0, deep = 0;
+  for (let i = 0; i < FRAMES; i++) for (const [x, y, z] of tessSpace(i / FRAMES)) {
+    const k = D3 / (D3 - z);
+    reach = Math.max(reach, Math.hypot(x * k, y * k));
+    deep = Math.max(deep, Math.abs(z));
+  }
+  return [TESS_R / reach, deep];
+})();
+
+// The red cell is the eight corners with the 8 bit set. Its six faces, each as
+// [axis held fixed, which end, the four corners in order round the face].
+const RED_FACES = [0, 1, 2].flatMap((axis) => [0, 1].map((end) => {
+  const p = (axis + 1) % 3, q = (axis + 2) % 3;
+  return [axis, end, [[0, 0], [1, 0], [1, 1], [0, 1]].map(([a, b]) => 8 | (end << axis) | (a << p) | (b << q))];
+}));
+
+function tessPaths(t) {
+  const space = tessSpace(t);
+  const project = ([x, y, z]) => { const k = D3 / (D3 - z); return [MID + x * k * TESS_FIT, TESS_CY - y * k * TESS_FIT]; };
+  const flat = space.map(project);
+  const near = (z) => clamp01((z / TESS_DEEP + 1) / 2);              // 0 far .. 1 near
+  const out = { line: Array(DEPTHS).fill(''), fill: ['', '', ''], back: '', front: '', farNodes: '', nodes: '', redNodes: '' };
+
+  // the red cell is a solid block: light its faces, and tell its hidden edges from the rest
+  const middle = centre(space.slice(8));
+  const eye = [0, 0, D3];
+  const facing = {};
+  for (const [axis, end, corners] of RED_FACES) {
+    const p = corners.map((i) => space[i]), c = centre(p);
+    let normal = norm(cross(sub(p[1], p[0]), sub(p[3], p[0])));
+    if (dot(normal, sub(c, middle)) < 0) normal = scale(normal, -1);
+    const seen = dot(normal, sub(eye, c)) > 0;
+    facing[axis * 2 + end] = seen;
+    if (seen) out.fill[shade(normal)] += poly(corners.map((i) => flat[i]));
+  }
+
+  for (const [i, j] of TESS_EDGES) {
+    if (i & j & 8) {
+      const d = seg(flat[i], flat[j]);
+      const along = Math.log2(i ^ j);
+      const seen = [0, 1, 2].some((axis) => axis !== along && facing[axis * 2 + ((i >> axis) & 1)]);
+      if (seen) out.front += d; else out.back += d;
+    } else {
+      // a white edge is cut wherever it passes from one step of brightness to
+      // the next, so it thins and fades along its length as it goes away
+      const from = near(space[i][2]) * DEPTHS, to = near(space[j][2]) * DEPTHS;
+      const cuts = [0, 1];
+      for (let step = Math.floor(Math.min(from, to)) + 1; step < Math.max(from, to); step++) cuts.push((step - from) / (to - from));
+      cuts.sort((a, b) => a - b);
+      for (let c = 1; c < cuts.length; c++) {
+        const at = (u) => mix(space[i], space[j], u);
+        const level = Math.min(DEPTHS - 1, Math.floor(near(at((cuts[c - 1] + cuts[c]) / 2)[2]) * DEPTHS));
+        out.line[level] += seg(project(at(cuts[c - 1])), project(at(cuts[c])));
+      }
+    }
+  }
+  // nearer corners get bigger nodes
+  flat.forEach(([x, y], i) => {
+    const k = near(space[i][2]);
+    if (i & 8) out.redNodes += square(x, y, 3.6 + 4 * k);
+    else if (k < 0.4) out.farNodes += square(x, y, 2.8 + 3.6 * k);
+    else out.nodes += square(x, y, 2.8 + 3.6 * k);
+  });
+  return out;
+}
+
+// ---- background: a giant turning globe -------------------------------------
 // Behind everything is a wireframe globe much larger than the banner, so only
 // a band of it shows. It turns on a tilted axis by exactly one meridian per
 // loop, which makes the loop seamless. The near side is drawn brighter and,
 // seen in perspective, larger and faster than the far side, and the two slide
 // in opposite directions: that is what gives the background its depth.
 const GLOBE = {
-  cx: 440, cy: 230, radius: 520,   // px
+  cx: 440, cy: 296, radius: 520,   // px
   camera: 2.4,                     // viewing distance, in radii
   tiltX: 0.4, tiltZ: 0.16,         // how the axis leans, in radians
   step: 12,                        // degrees between grid lines
@@ -518,110 +602,121 @@ function globePaths(t) {
 
 // ---- SVG assembly ----------------------------------------------------------
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-// One row of characters as a <text>, trimmed, pinned to the grid by textLength
-// so the layout is identical whatever monospace font the viewer has.
-function rowText(row, r) {
-  const lead = row.length - row.trimStart().length;
-  const body = row.trim();
-  if (!body) return '';
-  const x = lead * CELL_W;
-  const y = n1(r * CELL_H + CELL_H * 0.78);
-  const len = body.length > 1 ? ` textLength="${body.length * CELL_W}"` : '';
-  return `<text x="${x}" y="${y}"${len}>${esc(body)}</text>`;
-}
-
 const path = (cls, d) => (d ? `<path class="${cls}" d="${d}"/>` : '');
-const rows = (cls, grid) => {
-  const body = grid.map(rowText).join('');
-  return body ? `<g class="${cls}">${body}</g>` : '';
-};
+const delay = (sec) => (sec ? ` style="animation-delay:${+sec.toFixed(4)}s"` : '');
 
-// Everything that is redrawn each frame, in two layers: `back` goes behind
-// the portrait and `front` over it.
-function frameGroups(i) {
-  const t = i / FRAMES;
-  const cage = cagePaths(t);
-  const globe = globePaths(t);
-  const tess = tessPaths(t);
-  const row = solidPaths(t, Math.floor(t * ROW.length) % ROW.length);
-
-  const open = `<g class="f${i ? '' : ' f0'}"${i ? ` style="animation-delay:${+(i * DT).toFixed(2)}s"` : ''}>`;
-  return {
-    back:
-      open +
-      path('e0', globe.far) + path('e1', globe.near) + path('gd', globe.dots) +
-      path('cb', cage.back) +
-      `</g>`,
-    front:
-      open +
-      path('cf', cage.front) + path('cn', cage.nodes) +
-      path('tb', tess.back) + path('tf', tess.front) + path('tr', tess.red) + path('tn', tess.nodes) + path('tm', tess.redNodes) +
-      path('sb', row.back) + path('sf', row.front) + path('sr', row.red) +
-      `</g>`,
-  };
+// The globe, redrawn every GLOBE_EVERY frames.
+function globeFrame(i) {
+  const globe = globePaths((i * GLOBE_EVERY) / FRAMES);
+  return `<g class="g${i ? '' : ' g0'}"${delay(i * GLOBE_EVERY * DT)}>${path('e0', globe.far)}${path('e1', globe.near)}${path('gd', globe.dots)}</g>`;
 }
 
-function buildSvg(back, front) {
+// The field, on the same clock as the globe.
+const solidParts = (p) => path('fa', p.fill[0]) + path('fb', p.fill[1]) + path('fc', p.fill[2]) + path('sb', p.back) + path('sf', p.front) + path('ss', p.outline);
+function fieldFrame(i) {
+  const field = fieldPaths((i * GLOBE_EVERY) / FRAMES);
+  return (
+    `<g class="g${i ? '' : ' g0'}"${delay(i * GLOBE_EVERY * DT)}>` +
+    `<g class="m0">${solidParts(field.far)}</g><g class="m1">${solidParts(field.mid)}</g>` +
+    field.near.map((p) => `<g class="m2" filter="url(#b3)">${solidParts(p)}</g>`).join('') +
+    `</g>`
+  );
+}
+
+// A red solid: lit faces, then its hidden edges, then the ones in front.
+const redParts = (p, front) => path('qa', p.fill[0]) + path('qb', p.fill[1]) + path('qc', p.fill[2]) + path('qk', p.back) + path('qe', front);
+
+// The shards, the tesseract and the row for one frame. Whatever is red is drawn twice:
+// once blurred, as its glow, and once sharp. The row is drawn a second time
+// upside down, as its reflection in the floor.
+function shapeFrame(i) {
+  const tess = tessPaths(i / FRAMES);
+  const row = rowPaths(i * DT);
+  const shards = shardPaths(i / FRAMES);
+  const lines = tess.line.map((d, level) => path(`t${level}`, d));
+  const half = Math.floor(DEPTHS / 2);
+  return (
+    `<g class="f${i ? '' : ' f0'}"${delay(i * DT)}>` +
+    `<g class="m3">${solidParts(shards)}</g>` +
+    lines.slice(0, half).join('') +
+    `<use href="#q${i}" class="gl" filter="url(#b1)"/>` +
+    `<g class="qw"><g id="q${i}">${redParts(tess, tess.front)}</g></g>` +
+    lines.slice(half).join('') +
+    path('tk', tess.farNodes) + path('tn', tess.nodes) + path('tm', tess.redNodes) +
+    `<g class="rf" mask="url(#fade)"><use href="#r${i}" transform="matrix(1 0 0 -1 0 ${2 * FLOOR})"/></g>` +
+    `<use href="#x${i}" class="gs" filter="url(#b2)"/>` +
+    `<g id="r${i}">` +
+    solidParts(row.white) +
+    `<g class="xw"><g id="x${i}">${redParts(row.red, row.red.front + row.red.outline)}</g></g>` +
+    `</g></g>`
+  );
+}
+
+function buildSvg(globe, field, shapes) {
   const handleW = HANDLE.length * 7.8;
-  const DIGIT_HOLD = 0.24, RING_HOLD = 0.16;       // seconds per version
-  const rnd = rng(3);
-  const digits = cycle('d', [digitFace(rnd), digitFace(rnd), digitFace(rnd)], DIGIT_HOLD);
-  const rings = cycle('r', [0, 1, 2, 3].map((k) => ringFace(k / 4)), RING_HOLD);
-  const handleX = COLX - (handleW + 12) / 2;       // handle and cursor, centred as one
-  const dot = (TAU * RING_R) / 60;                 // 60 dots round the ring
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${HANDLE}. Animated ASCII portrait beside a rotating tesseract.">
+  const handleX = MID - (handleW + 12) / 2;        // handle and cursor, centred as one
+  const ringDot = (TAU * RING_R) / 108;            // 108 dots round the ring
+  const depth = (level) => level / (DEPTHS - 1);   // 0 far .. 1 near
+  const tessLines = Array.from({ length: DEPTHS }, (_, level) =>
+    `.t${level}{stroke-width:${n1(0.9 + 1.5 * depth(level))};opacity:${(0.13 + 0.87 * depth(level) ** 1.4).toFixed(2)}}`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${HANDLE}. A tesseract turning inside out above three solids that morph into one another.">
 <style>
 text{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono","DejaVu Sans Mono",monospace;white-space:pre}
-.p0,.p1,.p2,.p3,.xr,.xw{font-size:10px;font-weight:700}
-.p0{fill:#565656}.p1{fill:#8a8a8a}.p2{fill:#c6c6c6}.p3{fill:#fff}
-.xr{fill:${RED}}.xw{fill:#fff}
-.d,.r{visibility:hidden}
-.d{animation:d ${DIGIT_HOLD * 3}s steps(1) infinite}
-@keyframes d{0%{visibility:visible}${100 / 3}%{visibility:hidden}100%{visibility:hidden}}
-.r{animation:r4 ${RING_HOLD * 4}s steps(1) infinite}
-@keyframes r4{0%{visibility:visible}25%{visibility:hidden}100%{visibility:hidden}}
 path{fill:none;stroke-linecap:round;stroke-linejoin:round}
 .e0,.e1{stroke:#fff;stroke-width:.8}.e0{opacity:.07}.e1{opacity:.2}
-.gd{stroke:#fff;stroke-width:3;opacity:.75}
-.cb,.cf{stroke:#a3a3a3;stroke-width:.8}.cb{opacity:.14}.cf{opacity:.3}
-.cn{fill:#fff}
-.tb,.tf{stroke:${WHITE};stroke-width:1.2}.tb{opacity:.32}
-.tr{stroke:${RED};stroke-width:1.7}
-.tn{fill:#fff}.tm{fill:${RED}}
-.rg{fill:none;stroke:#fff;stroke-width:1.4;stroke-linecap:round;opacity:.3;transform-origin:${COLX}px ${TESS_CY}px;animation:r 60s linear infinite}
+.gd{stroke:#fff;stroke-width:3;opacity:.7}
+${Array.from({ length: DEPTHS }, (_, level) => `.t${level}`).join(',')}{stroke:${WHITE}}
+${tessLines}
+.qw{stroke-width:1.9}.xw{stroke-width:1.4}
+.qa,.qb,.qc{fill:${RED}}.qa{fill-opacity:.06}.qb{fill-opacity:.13}.qc{fill-opacity:.22}
+.qe{stroke:${RED}}.qk{stroke:${RED_PALE};opacity:.4}
+.gl{stroke-width:7;opacity:.5}.gs{stroke-width:4;opacity:.5}
+.tk,.tn{fill:#fff}.tk{opacity:.4}.tm{fill:${RED_PALE}}
+.fa,.fb,.fc{fill:#fff}.fa{fill-opacity:.03}.fb{fill-opacity:.075}.fc{fill-opacity:.14}
+.sb{stroke:#9a9a9a;stroke-width:.9;opacity:.28}.sf{stroke:#dcdcdc;stroke-width:1.1}.ss{stroke:#fff;stroke-width:1.6}
+.rf{opacity:.24}
+.m0{opacity:.42}.m0 .sf{stroke-width:.8}.m0 .ss{stroke-width:1}
+.m1{opacity:.74}.m1 .ss{stroke-width:1.4}
+.m3{opacity:.86}.m3 .ss{stroke-width:1.5}.m3 .fa{fill-opacity:.045}.m3 .fb{fill-opacity:.1}.m3 .fc{fill-opacity:.18}
+.m2{opacity:.38}.m2 .sb{stroke-width:1.6}.m2 .sf{stroke-width:2.2}.m2 .ss{stroke-width:3.2}
+.rg{fill:none;stroke:#fff;stroke-width:1.5;stroke-linecap:round;opacity:.32;transform-origin:${MID}px ${TESS_CY}px;animation:r 80s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}
-.sb{stroke:#8c8c8c;opacity:.3}.sf{stroke:#d4d4d4}.sr{stroke:${RED};stroke-width:1.3}
-.f{visibility:hidden;animation:k ${LOOP}s steps(1) infinite}
+.pu{animation:p ${BEAT}s ease-in-out infinite}
+@keyframes p{0%,100%{opacity:1}50%{opacity:.3}}
+.f,.g{visibility:hidden}
+.f{animation:k ${LOOP}s steps(1) infinite}
 @keyframes k{0%{visibility:visible}${100 / FRAMES}%{visibility:hidden}100%{visibility:hidden}}
+.g{animation:kg ${LOOP}s steps(1) infinite}
+@keyframes kg{0%{visibility:visible}${(100 * GLOBE_EVERY) / FRAMES}%{visibility:hidden}100%{visibility:hidden}}
 .bl{animation:b 1s steps(1) infinite}
 @keyframes b{50%{opacity:0}}
-@media (prefers-reduced-motion:reduce){.f,.bl,.rg,.d,.r{animation:none}.f0,.v0{visibility:visible}.q0{clip-path:none}.q1,.q2,.q3{display:none}}
+@media (prefers-reduced-motion:reduce){.f,.g,.bl,.rg,.pu{animation:none}.f0,.g0{visibility:visible}}
 </style>
 <defs>
-${WIPES}
 <clipPath id="c"><rect width="${W}" height="${H}" rx="10"/></clipPath>
+<radialGradient id="dim" gradientUnits="userSpaceOnUse" cx="${MID}" cy="${TESS_CY}" r="${RING_R + 80}"><stop offset="0" stop-color="${BG}" stop-opacity=".9"/><stop offset=".6" stop-color="${BG}" stop-opacity=".72"/><stop offset="1" stop-color="${BG}" stop-opacity="0"/></radialGradient>
+<radialGradient id="lit" gradientUnits="userSpaceOnUse" cx="${MID}" cy="${TESS_CY}" r="${RING_R + 100}"><stop offset="0" stop-color="#fff" stop-opacity=".085"/><stop offset=".5" stop-color="#fff" stop-opacity=".03"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<radialGradient id="hot" gradientUnits="userSpaceOnUse" cx="${MID}" cy="${TESS_CY}" r="${RING_R}"><stop offset="0" stop-color="${RED}" stop-opacity=".12"/><stop offset="1" stop-color="${RED}" stop-opacity="0"/></radialGradient>
+<radialGradient id="edge" gradientUnits="userSpaceOnUse" cx="${MID}" cy="${H / 2}" r="${MID}" gradientTransform="translate(0 ${H / 2}) scale(1 ${(H / W) * 1.25}) translate(0 ${-H / 2})"><stop offset=".55" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".6"/></radialGradient>
+<linearGradient id="fall" gradientUnits="userSpaceOnUse" x1="0" y1="${FLOOR}" x2="0" y2="${H}"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient>
+<mask id="fade" maskUnits="userSpaceOnUse" x="0" y="${FLOOR}" width="${W}" height="${H - FLOOR}"><rect y="${FLOOR}" width="${W}" height="${H - FLOOR}" fill="url(#fall)"/></mask>
+<filter id="b1" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="10"/></filter>
+<filter id="b2" x="-70%" y="-70%" width="240%" height="240%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="5"/></filter>
+<filter id="b3" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="5"/></filter>
 </defs>
-<g clip-path="url(#c)" xml:space="preserve">
+<g clip-path="url(#c)">
 <rect width="${W}" height="${H}" fill="${BG}"/>
 ${path('e0', GLOBE_PARALLELS[0])}${path('e1', GLOBE_PARALLELS[1])}
-${back.join('\n')}
-<circle class="rg" cx="${COLX}" cy="${TESS_CY}" r="${RING_R}" stroke-dasharray=".1 ${(dot - 0.1).toFixed(4)}"/>
-<text x="${n1(handleX)}" y="244" font-size="13" fill="#8a8a8a" textLength="${n1(handleW)}">${esc(HANDLE)}</text>
-<rect class="bl" x="${n1(handleX + handleW + 5)}" y="233" width="7" height="13" fill="${RED}"/>
-<circle cx="${CX}" cy="${CY}" r="${DISC + 3}" fill="${BG}"/>
-<g transform="${GRID}">
-<g class="q0" clip-path="url(#w0)">
-${digits}
-</g>
-<g class="q1" clip-path="url(#w1)">${pictureSvg(triangleFace())}</g>
-<g class="q2" clip-path="url(#w2)">
-${rings}
-</g>
-<g class="q3">
-${scanBar()}</g>
-</g>
-${front.join('\n')}
+${globe.join('\n')}
+<rect width="${W}" height="${H}" fill="url(#edge)"/>
+<rect width="${W}" height="${H}" fill="url(#dim)"/>
+<rect width="${W}" height="${H}" fill="url(#lit)"/>
+<rect class="pu" width="${W}" height="${H}" fill="url(#hot)"/>
+${field.join('\n')}
+<circle class="rg" cx="${MID}" cy="${TESS_CY}" r="${RING_R}" stroke-dasharray=".1 ${(ringDot - 0.1).toFixed(4)}"/>
+<text x="${n1(handleX)}" y="${HANDLE_Y}" font-size="13" fill="#8a8a8a" textLength="${n1(handleW)}">${esc(HANDLE)}</text>
+<rect class="bl" x="${n1(handleX + handleW + 5)}" y="${HANDLE_Y - 11}" width="7" height="13" fill="${RED}"/>
+${shapes.join('\n')}
 </g>
 </svg>
 `;
@@ -629,15 +724,23 @@ ${front.join('\n')}
 
 // ---- run -------------------------------------------------------------------
 const started = Date.now();
-const frames = Array.from({ length: FRAMES }, (_, i) => frameGroups(i));
+const globe = Array.from({ length: FRAMES / GLOBE_EVERY }, (_, i) => globeFrame(i));
+const field = Array.from({ length: FRAMES / GLOBE_EVERY }, (_, i) => fieldFrame(i));
+const shapes = Array.from({ length: FRAMES }, (_, i) => shapeFrame(i));
 
-const svg = buildSvg(frames.map((f) => f.back), frames.map((f) => f.front));
+const svg = buildSvg(globe, field, shapes);
 const file = join(HERE, 'assets', 'banner.svg');
 mkdirSync(dirname(file), { recursive: true });
 writeFileSync(file, svg);
 console.log(`${file}  ${(svg.length / 1024).toFixed(0)} KB`);
 console.log(`${FRAMES} frames, ${LOOP}s loop, rendered in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
-if (process.argv.includes('--ascii')) {
-  console.log(triangleFace().chars.join('\n'));
+if (process.argv.includes('--stats')) {
+  const kb = (list) => `${(list.join('').length / 1024).toFixed(0)} KB`;
+  console.log(`globe ${kb(globe)}, field ${kb(field)}, shards, tesseract and row ${kb(shapes)}`);
+  const names = ['tetra', 'cube', 'octa', 'dodeca'];
+  ROW.forEach((_, from) => {
+    const to = mod(from - 1, ROW.length), t = BLEND[from][to];
+    console.log(`${names[from]} to ${names[to]}: ${t.verts.length} corners, ${t.edges.length} edges, ${t.faces.length} faces`);
+  });
 }
