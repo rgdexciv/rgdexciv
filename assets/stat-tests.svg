@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168 114" width="168" height="114" role="img" aria-label="1,364 unit and integration tests, one codebase">
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif}
+.v{font-size:32px;font-weight:600;fill:#f5f5f5;text-anchor:middle;font-variant-numeric:tabular-nums}
+.t{font-size:11px;fill:#a0a0a0}
+.o{transform:translateY(-360px);animation:o 2s cubic-bezier(.16,.84,.24,1) both}
+@keyframes o{from{transform:translateY(0)}}
+.r{animation:in .7s cubic-bezier(.2,.7,.2,1) both}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.o,.r{animation:none}}
+</style>
+<defs>
+<radialGradient id="lit" gradientUnits="userSpaceOnUse" cx="148" cy="14" r="150"><stop offset="0" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+</defs>
+<rect x="5" y="5" width="158" height="104" rx="10" fill="#0a0a0b"/>
+<rect x="5" y="5" width="158" height="104" rx="10" fill="url(#lit)"/>
+<rect x="21" y="18" width="14" height="2" fill="#d65c61"/>
+<svg x="21" y="28" width="20" height="40"><g class="o" style="animation-delay:0.30s"><text class="v" x="10" y="31">2</text><text class="v" x="10" y="71">3</text><text class="v" x="10" y="111">4</text><text class="v" x="10" y="151">5</text><text class="v" x="10" y="191">6</text><text class="v" x="10" y="231">7</text><text class="v" x="10" y="271">8</text><text class="v" x="10" y="311">9</text><text class="v" x="10" y="351">0</text><text class="v" x="10" y="391">1</text></g></svg><text class="v" x="45.5" y="59">,</text><svg x="50" y="28" width="20" height="40"><g class="o" style="animation-delay:0.43s"><text class="v" x="10" y="31">4</text><text class="v" x="10" y="71">5</text><text class="v" x="10" y="111">6</text><text class="v" x="10" y="151">7</text><text class="v" x="10" y="191">8</text><text class="v" x="10" y="231">9</text><text class="v" x="10" y="271">0</text><text class="v" x="10" y="311">1</text><text class="v" x="10" y="351">2</text><text class="v" x="10" y="391">3</text></g></svg><svg x="70" y="28" width="20" height="40"><g class="o" style="animation-delay:0.56s"><text class="v" x="10" y="31">7</text><text class="v" x="10" y="71">8</text><text class="v" x="10" y="111">9</text><text class="v" x="10" y="151">0</text><text class="v" x="10" y="191">1</text><text class="v" x="10" y="231">2</text><text class="v" x="10" y="271">3</text><text class="v" x="10" y="311">4</text><text class="v" x="10" y="351">5</text><text class="v" x="10" y="391">6</text></g></svg><svg x="90" y="28" width="20" height="40"><g class="o" style="animation-delay:0.69s"><text class="v" x="10" y="31">5</text><text class="v" x="10" y="71">6</text><text class="v" x="10" y="111">7</text><text class="v" x="10" y="151">8</text><text class="v" x="10" y="191">9</text><text class="v" x="10" y="231">0</text><text class="v" x="10" y="271">1</text><text class="v" x="10" y="311">2</text><text class="v" x="10" y="351">3</text><text class="v" x="10" y="391">4</text></g></svg>
+<text class="t r" x="21" y="86" style="animation-delay:0.50s">unit and integration</text><text class="t r" x="21" y="100" style="animation-delay:0.58s">tests, one codebase</text>
+<rect x="5" y="5" width="158" height="104" rx="10" fill="none" stroke="#fff" stroke-opacity=".08"/>
+</svg>

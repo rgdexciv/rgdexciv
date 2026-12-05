@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168 114" width="168" height="114" role="img" aria-label="35 routes in a single production platform">
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif}
+.v{font-size:32px;font-weight:600;fill:#f5f5f5;text-anchor:middle;font-variant-numeric:tabular-nums}
+.t{font-size:11px;fill:#a0a0a0}
+.o{transform:translateY(-360px);animation:o 2s cubic-bezier(.16,.84,.24,1) both}
+@keyframes o{from{transform:translateY(0)}}
+.r{animation:in .7s cubic-bezier(.2,.7,.2,1) both}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.o,.r{animation:none}}
+</style>
+<defs>
+<radialGradient id="lit" gradientUnits="userSpaceOnUse" cx="148" cy="14" r="150"><stop offset="0" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+</defs>
+<rect x="5" y="5" width="158" height="104" rx="10" fill="#0a0a0b"/>
+<rect x="5" y="5" width="158" height="104" rx="10" fill="url(#lit)"/>
+<rect x="21" y="18" width="14" height="2" fill="#d65c61"/>
+<svg x="21" y="28" width="20" height="40"><g class="o" style="animation-delay:0.66s"><text class="v" x="10" y="31">4</text><text class="v" x="10" y="71">5</text><text class="v" x="10" y="111">6</text><text class="v" x="10" y="151">7</text><text class="v" x="10" y="191">8</text><text class="v" x="10" y="231">9</text><text class="v" x="10" y="271">0</text><text class="v" x="10" y="311">1</text><text class="v" x="10" y="351">2</text><text class="v" x="10" y="391">3</text></g></svg><svg x="41" y="28" width="20" height="40"><g class="o" style="animation-delay:0.79s"><text class="v" x="10" y="31">6</text><text class="v" x="10" y="71">7</text><text class="v" x="10" y="111">8</text><text class="v" x="10" y="151">9</text><text class="v" x="10" y="191">0</text><text class="v" x="10" y="231">1</text><text class="v" x="10" y="271">2</text><text class="v" x="10" y="311">3</text><text class="v" x="10" y="351">4</text><text class="v" x="10" y="391">5</text></g></svg>
+<text class="t r" x="21" y="86" style="animation-delay:0.86s">routes in a single</text><text class="t r" x="21" y="100" style="animation-delay:0.94s">production platform</text>
+<rect x="5" y="5" width="158" height="104" rx="10" fill="none" stroke="#fff" stroke-opacity=".08"/>
+</svg>

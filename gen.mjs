@@ -17,7 +17,10 @@
 // Every frame is pre-rendered here and packed into one SVG; CSS inside the
 // SVG flips through the frames, so it animates on GitHub with no JavaScript.
 //
-//   node gen.mjs            write assets/banner.svg
+// It also writes the row of figures and the four "about" cards that sit under
+// the banner, and the README that puts them all on the page.
+//
+//   node gen.mjs            write assets/*.svg and README.md
 //   node gen.mjs --stats    also print what the bytes are spent on
 
 import { writeFileSync, mkdirSync } from 'node:fs';
@@ -722,6 +725,341 @@ ${shapes.join('\n')}
 `;
 }
 
+// ---- about cards -----------------------------------------------------------
+// Under the banner sit a row of figures and then four cards: what I do, what
+// I demonstrate, what I have accomplished and what I can do. Every figure and
+// every card is its own small SVG, so they sit side by side on a desktop and
+// wrap on a phone, where the words stay big enough to read. At the top right of
+// each card is one small solid that acts out the heading, drawn the same way
+// as the solids in the banner. No project is named anywhere: the cards speak
+// of the work, not of where it was done.
+const CARD_W = 420, CARD_GAP = 5;                  // the gap is left clear round the panel
+const CARD_FRAMES = 96;                            // 12 fps over the same 8 s loop
+const GLYPH_X = 346, GLYPH_Y = 72, GLYPH_R = 33, GLYPH_RING = 52;
+
+// How a card's solid is seen at loop position t: turning once a loop, floating a little.
+const glyphView = (t, extra = 0, size = GLYPH_R) => ({
+  orient: (p) => spin(p, TAU * t + extra, 0.5 + 0.1 * Math.sin(TAU * t)),
+  size,
+  cx: GLYPH_X,
+  cy: GLYPH_Y + 2 * Math.sin(TAU * t),
+  grid: 2,
+});
+// Where a point of a solid lands on the card: [x, y, how near].
+const place = (p, { orient, size, cx, cy }) => { const [x, y, z] = orient(p); const k = CAM / (CAM - z); return [cx + x * k * size, cy - y * k * size, z]; };
+const glyphParts = () => ({ white: blank(), red: blank(), farNodes: '', nodes: '', redNodes: '' });
+
+// A round trip that calls at every one of `count` places once, moving only
+// between places that `joined` says are next to each other.
+function tour(count, joined) {
+  const walk = (trip) => {
+    if (trip.length === count) return joined(trip[count - 1], trip[0]) ? trip : null;
+    for (let next = 0; next < count; next++) {
+      if (trip.includes(next) || !joined(trip[trip.length - 1], next)) continue;
+      const done = walk([...trip, next]);
+      if (done) return done;
+    }
+    return null;
+  };
+  return walk([0]);
+}
+
+// What I do: one solid built up from the plainest form to the most intricate,
+// a step a beat, red while it is being worked on.
+function glyphBuild(t) {
+  const out = glyphParts();
+  const beats = t * ROW.length, beat = Math.floor(beats), u = Math.min(1, (beats - beat) / 0.55), s = smooth(u);
+  const from = mod(beat, ROW.length), to = mod(beat + 1, ROW.length);
+  const topo = s <= 0 ? PURE[from] : s >= 1 ? PURE[to] : BLEND[from][to];
+  drawMesh(u < 1 ? out.red : out.white, blendMesh(topo, s >= 1 ? 0 : s), glyphView(t, (TAU / 4) * (beat + s)));
+  return out;
+}
+
+// What I demonstrate: a pointer goes round a solid from corner to corner,
+// stopping to show each one.
+const ICOSA_MESH = blendMesh(topology(ICOSA, ICOSA));
+const CORNER_TOUR = tour(ICOSA_MESH.pts.length, (a, b) => ICOSA_MESH.edges.some((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a)));
+function glyphTour(t) {
+  const out = glyphParts();
+  const view = glyphView(t);
+  drawMesh(out.white, ICOSA_MESH, view);
+  for (const p of ICOSA_MESH.pts) {
+    const [x, y, z] = place(p, view), k = (z + 1) / 2;
+    if (k < 0.4) out.farNodes += square(x, y, 2 + 2 * k); else out.nodes += square(x, y, 2 + 2 * k);
+  }
+  // the pointer sets off first and its tail follows, so it stretches along the
+  // edge and gathers itself again at the next corner
+  const hops = t * CORNER_TOUR.length, hop = Math.floor(hops), part = hops - hop;
+  const head = smooth(Math.min(1, part / 0.7)), tail = smooth(clamp01((part - 0.3) / 0.7));
+  const a = ICOSA_MESH.pts[CORNER_TOUR[hop % CORNER_TOUR.length]], b = ICOSA_MESH.pts[CORNER_TOUR[(hop + 1) % CORNER_TOUR.length]];
+  const from = place(mix(a, b, tail), view), at = place(mix(a, b, head), view);
+  out.red.front = seg(from, at, 2);
+  out.redNodes = square(at[0], at[1], 4 + 1.6 * (at[2] + 1) / 2);
+  return out;
+}
+
+// What I have accomplished: the faces of a solid light one after another, each
+// one a thing finished, until the whole solid is lit; then it clears.
+const DODECA_MESH = blendMesh(PURE[ROW.indexOf(DODECA)]);
+const FACE_TOUR = tour(DODECA_MESH.faces.length, (a, b) => DODECA_MESH.edges.some((e) => e.faces.includes(a) && e.faces.includes(b)));
+const FILL_UNTIL = 0.75, CLEAR_FROM = 0.86, CLEAR_UNTIL = 0.97;   // shares of the loop: lighting up, full, clearing, bare
+function glyphFaces(t) {
+  const out = glyphParts();
+  const view = glyphView(t);
+  drawMesh(out.white, DODECA_MESH, view);
+  const count = FACE_TOUR.length;
+  const lit = new Set(FACE_TOUR.filter((_, k) => t >= ((k + 0.5) / count) * FILL_UNTIL && t < CLEAR_FROM + ((k + 1) / count) * (CLEAR_UNTIL - CLEAR_FROM)));
+  const eye = [0, 0, CAM];
+  const facing = DODECA_MESH.faces.map(({ n, loop }, f) => {
+    const normal = view.orient(n);
+    const seen = dot(normal, sub(eye, view.orient(DODECA_MESH.pts[loop[0]]))) > 0;
+    if (seen && lit.has(f)) out.red.fill[shade(normal)] += poly(loop.map((i) => place(DODECA_MESH.pts[i], view)), 2);
+    return seen;
+  });
+  for (const { a, b, faces } of DODECA_MESH.edges) {
+    if (!faces.some((f) => lit.has(f))) continue;
+    out.red[faces.some((f) => facing[f]) ? 'front' : 'back'] += seg(place(DODECA_MESH.pts[a], view), place(DODECA_MESH.pts[b], view), 2);
+  }
+  return out;
+}
+
+// What I can do: one solid that takes whatever form is asked of it.
+const CAN_FORMS = shardForms(41);
+function glyphForms(t) {
+  const out = glyphParts();
+  const beats = t * CAN_FORMS.length, beat = Math.floor(beats), s = smooth(Math.min(1, (beats - beat) / SHARD_SETTLE));
+  const from = CAN_FORMS[mod(beat, CAN_FORMS.length)], to = CAN_FORMS[mod(beat + 1, CAN_FORMS.length)];
+  const mesh = hullMesh(from.map((p, i) => mix(p, to[i], s)));
+  const view = { ...glyphView(t, 0, GLYPH_R * 0.86), creases: true };
+  drawMesh(out.white, mesh, view);
+  for (const i of new Set(mesh.edges.flatMap((e) => [e.a, e.b]))) {
+    const [x, y, z] = place(mesh.pts[i], view);
+    out.redNodes += square(x, y, 2.2 + 2.2 * clamp01((z / SHARD_REACH + 1) / 2));
+  }
+  return out;
+}
+
+// The words. Each card has a lead line, a few points and a row of chips.
+// A line of a point is kept to 44 characters so it fits whatever font the
+// viewer has; *stars* mark the words to pick out in white.
+const CARDS = [
+  {
+    file: 'about-do',
+    title: 'What I do',
+    glyph: glyphBuild,
+    lead: 'Full-stack and AI automation engineer.',
+    points: [
+      ['*Architect, build, deploy and operate*', 'production web platforms end to end.'],
+      ['Own the entire stack: *database schemas*,', '*APIs*, interface systems, payments and', 'real-time services.'],
+      ['Harden for production with authentication,', '*row-level security*, rate limiting and', 'automated release pipelines.'],
+      ['Run *AI-assisted delivery* across planning,', 'implementation, review and testing, under', 'human review and quality controls.'],
+      ['Lead with *phase-based roadmaps*, quality', 'gates, incident triage and documentation.'],
+    ],
+    chips: ['Next.js', 'React', 'TypeScript', 'Node.js', 'PostgreSQL', 'Supabase', 'Tailwind CSS', 'REST APIs'],
+  },
+  {
+    file: 'about-demonstrate',
+    title: 'What I demonstrate',
+    glyph: glyphTour,
+    lead: 'Engineering rigor, enforced by automation.',
+    points: [
+      ['*Quality gates in CI*: unit, integration,', 'end-to-end and accessibility suites,', 'enforced as release gates.'],
+      ['*Release engineering*: semantic versioning,', 'containerized builds and automated', 'publishing to a container registry.'],
+      ['*Root-cause debugging*: resolved a', 'release-blocking configuration defect and', 'locked it down with regression tests.'],
+      ['*Security-minded engineering*: access', 'control, rate limiting, traffic inspection', 'and service discovery.'],
+      ['*Accessible by default*: automated axe', 'audits with zero violations.'],
+    ],
+    chips: ['Vitest', 'Playwright', 'axe-core', 'Zod', 'Docker', 'GitHub Actions', 'Wireshark', 'Nmap'],
+  },
+  {
+    file: 'about-accomplished',
+    title: "What I've accomplished",
+    glyph: glyphFaces,
+    lead: 'Production systems, shipped and measured.',
+    points: [
+      ['Architected a *35-route enterprise trading*', '*platform*, delivered across a 15-phase', 'roadmap.'],
+      ['Enforced *1,364 unit and integration tests*', 'and *100 end-to-end tests*, with zero', 'accessibility violations on 17 routes.'],
+      ['Shipped, as *sole developer*, a ride-hailing', 'and delivery super-app with six service', 'lines, live GPS, chat and wallet payments.'],
+      ['Localized a production application into', '*10 languages*.'],
+      ['Delivered *e-commerce, travel booking and*', '*scheduling platforms* with integrated', 'online payments.'],
+    ],
+    chips: ['Fintech', 'Mobility', 'E-commerce', 'Travel', 'Marketplaces', 'PWA', 'Payments', 'Real-time'],
+  },
+  {
+    file: 'about-can',
+    title: 'What I can do',
+    glyph: glyphForms,
+    lead: 'Own the outcome, from brief to production.',
+    points: [
+      ['Take a product from *requirements to a*', '*tested production release*, then keep it', 'running.'],
+      ['Integrate *payments, authentication,*', '*real-time data*, maps, push notifications', 'and multi-language support.'],
+      ['Design *AI automations* that join LLMs, APIs,', 'webhooks and databases, with validation,', 'retries, monitoring and error handling.'],
+      ['Build *RAG and evaluation workflows*:', 'datasets, prompt design, output review,', 'hosted or local models.'],
+      ['Collaborate remotely in *Japanese, English*', '*and Filipino*, with clear documentation.'],
+    ],
+    chips: ['n8n', 'MCP', 'RAG', 'Claude', 'OpenAI', 'Gemini', 'Ollama', 'LM Studio', 'Webhooks'],
+  },
+];
+const unstar = (text) => text.replace(/\*/g, '');
+const plain = (card) => `${card.title}. ${card.lead} ${card.points.map((lines) => unstar(lines.join(' '))).join(' ')} ${card.chips.join(', ')}.`;
+const quote = (text) => esc(text).replace(/"/g, '&quot;');
+
+// Where everything below a card's heading goes. Chips are set in monospace
+// with their width pinned, so a row breaks in the same place for everyone.
+const CARD_LEFT = CARD_GAP + 26;                   // where the words start
+const CARD_TEXT = CARD_W - 2 * CARD_LEFT;          // and how wide they may run
+const LEAD_Y = 137, POINTS_Y = 169, LINE_GAP = 19.5, POINT_GAP = 9;
+const CHIP_CHAR = 6.6, CHIP_PAD = 9, CHIP_H = 22, CHIP_GAP = 6;
+function layCard(card) {
+  let y = POINTS_Y;
+  const points = card.points.map((lines) => { const at = y; y += lines.length * LINE_GAP + POINT_GAP; return { lines, y: at }; });
+  const rule = y - POINT_GAP - LINE_GAP + 21;      // a little below the last line
+  let x = 0, row = 0;
+  const chips = card.chips.map((label) => {
+    const w = Math.round(label.length * CHIP_CHAR + 2 * CHIP_PAD);
+    if (x && x + w > CARD_TEXT) { x = 0; row++; }
+    const chip = { label, x: CARD_LEFT + x, y: rule + 15 + row * (CHIP_H + CHIP_GAP), w };
+    x += w + CHIP_GAP;
+    return chip;
+  });
+  return { points, rule, chips, height: Math.ceil(rule + 15 + (row + 1) * (CHIP_H + CHIP_GAP) - CHIP_GAP + 22 + CARD_GAP) };
+}
+const CARD_H = Math.max(...CARDS.map((card) => layCard(card).height));   // all four the same height
+
+function cardFrame(glyph, i) {
+  const g = glyph(i / CARD_FRAMES);
+  const red = redParts(g.red, g.red.front + g.red.outline);
+  return (
+    `<g class="f${i ? '' : ' f0'}"${delay((i * LOOP) / CARD_FRAMES)}>` +
+    solidParts(g.white) +
+    (red ? `<use href="#q${i}" class="gs" filter="url(#b)"/><g class="xw"><g id="q${i}">${red}</g></g>` : '') +
+    path('tk', g.farNodes) + path('tn', g.nodes) + path('tm', g.redNodes) +
+    `</g>`
+  );
+}
+
+const MONO = 'ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono","DejaVu Sans Mono",monospace';
+const SANS = '-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif';
+
+function buildCard(card) {
+  const frames = Array.from({ length: CARD_FRAMES }, (_, i) => cardFrame(card.glyph, i));
+  const mark = (line) => esc(line).replace(/\*(.+?)\*/g, '<tspan class="w">$1</tspan>');
+  const { points, rule, chips } = layCard(card);
+  const left = CARD_LEFT;
+  const later = (k) => ` style="animation-delay:${(0.1 + 0.08 * k).toFixed(2)}s"`;
+  const ringDot = (TAU * GLYPH_RING) / 48;
+  const inner = `x="${CARD_GAP}" y="${CARD_GAP}" width="${CARD_W - 2 * CARD_GAP}" height="${CARD_H - 2 * CARD_GAP}" rx="10"`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${CARD_W} ${CARD_H}" width="${CARD_W}" height="${CARD_H}" role="img" aria-label="${quote(plain(card))}">
+<style>
+text{font-family:${SANS}}
+.h{font-size:17px;font-weight:600;fill:${WHITE}}
+.l{font-size:15px;font-weight:500;fill:#f2f2f2}
+.b{font-size:13.5px;fill:#a6a6a6}.w{fill:#f0f0f0}
+.n{fill:${RED}}
+.c{fill:#fff;fill-opacity:.035;stroke:#fff;stroke-opacity:.15}
+.g{font-family:${MONO};font-size:11px;fill:#d8d8d8}
+.u{stroke:#fff;stroke-opacity:.1}
+.r{animation:in .7s cubic-bezier(.2,.7,.2,1) both}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+path{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.fa,.fb,.fc{fill:#fff}.fa{fill-opacity:.04}.fb{fill-opacity:.09}.fc{fill-opacity:.16}
+.sb{stroke:#9a9a9a;stroke-width:.9;opacity:.3}.sf{stroke:#dcdcdc;stroke-width:1.1}.ss{stroke:#fff;stroke-width:1.5}
+.xw{stroke-width:1.5}
+.qa,.qb,.qc{fill:${RED}}.qa{fill-opacity:.1}.qb{fill-opacity:.18}.qc{fill-opacity:.28}
+.qe{stroke:${RED}}.qk{stroke:${RED_PALE};opacity:.4}
+.gs{stroke-width:4;opacity:.5}
+.tk,.tn{fill:#fff}.tk{opacity:.4}.tm{fill:${RED_PALE}}
+.o{fill:none;stroke:#fff;opacity:.05}
+.rg{fill:none;stroke:#fff;stroke-width:1.3;stroke-linecap:round;opacity:.3;transform-origin:${GLYPH_X}px ${GLYPH_Y}px;animation:t 60s linear infinite}
+@keyframes t{to{transform:rotate(360deg)}}
+.f{visibility:hidden;animation:k ${LOOP}s steps(1) infinite}
+@keyframes k{0%{visibility:visible}${100 / CARD_FRAMES}%{visibility:hidden}100%{visibility:hidden}}
+@media (prefers-reduced-motion:reduce){.f,.rg,.r{animation:none}.f0{visibility:visible}}
+</style>
+<defs>
+<clipPath id="c"><rect ${inner}/></clipPath>
+<radialGradient id="lit" gradientUnits="userSpaceOnUse" cx="${GLYPH_X}" cy="${GLYPH_Y}" r="190"><stop offset="0" stop-color="#fff" stop-opacity=".085"/><stop offset=".5" stop-color="#fff" stop-opacity=".025"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<filter id="b" x="-70%" y="-70%" width="240%" height="240%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="4"/></filter>
+</defs>
+<g clip-path="url(#c)">
+<rect ${inner} fill="${BG}"/>
+<rect ${inner} fill="url(#lit)"/>
+<circle class="o" cx="${GLYPH_X}" cy="${GLYPH_Y}" r="104"/><circle class="o" cx="${GLYPH_X}" cy="${GLYPH_Y}" r="172"/><circle class="o" cx="${GLYPH_X}" cy="${GLYPH_Y}" r="258"/><circle class="o" cx="${GLYPH_X}" cy="${GLYPH_Y}" r="364"/>
+<circle class="rg" cx="${GLYPH_X}" cy="${GLYPH_Y}" r="${GLYPH_RING}" stroke-dasharray=".1 ${(ringDot - 0.1).toFixed(4)}"/>
+${frames.join('\n')}
+<g class="r"><rect class="n" x="${left}" y="${GLYPH_Y - 3}" width="7" height="7"/><text class="h" x="${left + 17}" y="${GLYPH_Y + 6}">${esc(card.title)}</text></g>
+<text class="l r" x="${left}" y="${LEAD_Y}"${later(1)}>${mark(card.lead)}</text>
+${points.map(({ lines, y }, k) => `<g class="r"${later(2 + k)}><rect class="n" x="${left}" y="${n1(y - 8)}" width="4" height="4"/>${lines.map((line, i) => `<text class="b" x="${left + 14}" y="${n1(y + i * LINE_GAP)}">${mark(line)}</text>`).join('')}</g>`).join('\n')}
+<g class="r"${later(2 + points.length)}><path class="u" d="M${left} ${n1(rule)}H${CARD_W - left}"/>${chips.map((c) => `<rect class="c" x="${c.x + 0.5}" y="${n1(c.y) }" width="${c.w - 1}" height="${CHIP_H}" rx="${CHIP_H / 2}"/><text class="g" x="${c.x + CHIP_PAD}" y="${n1(c.y + 15)}" textLength="${n1(c.label.length * CHIP_CHAR)}">${esc(c.label)}</text>`).join('')}</g>
+</g>
+<rect ${inner} fill="none" stroke="#fff" stroke-opacity=".08"/>
+</svg>
+`;
+}
+
+// ---- figures ---------------------------------------------------------------
+// Between the banner and the cards runs a row of small tiles, one figure each.
+// When a tile loads its digits roll into place like a counter: every digit is
+// a column of ten numerals ending on the right one, seen through a window one
+// numeral high, and the column slides up once. With motion turned off the
+// column simply rests on its last numeral.
+const STATS = [
+  { file: 'stat-tests', value: '1,364', label: ['unit and integration', 'tests, one codebase'] },
+  { file: 'stat-e2e', value: '100', label: ['end-to-end tests,', 'fully automated'] },
+  { file: 'stat-a11y', value: '0', label: ['accessibility', 'violations in audit'] },
+  { file: 'stat-routes', value: '35', label: ['routes in a single', 'production platform'] },
+  { file: 'stat-languages', value: '10', label: ['languages shipped', 'in one application'] },
+];
+const TILE_W = 168, TILE_H = 114, DIGIT_W = 20, DIGIT_H = 40;
+const DIGIT_TOP = 28, DIGIT_BASE = 31;            // the window's top edge, and the baseline within it
+
+function buildTile(stat, index) {
+  let x = CARD_GAP + 16, digits = 0;
+  const cells = [...stat.value].map((ch) => {
+    if (!/\d/.test(ch)) {
+      const w = ch === ',' ? 9 : 18;
+      const cell = `<text class="v" x="${x + w / 2}" y="${DIGIT_TOP + DIGIT_BASE}">${esc(ch)}</text>`;
+      x += w;
+      return cell;
+    }
+    const column = Array.from({ length: 10 }, (_, k) => `<text class="v" x="${DIGIT_W / 2}" y="${DIGIT_BASE + k * DIGIT_H}">${(Number(ch) + 1 + k) % 10}</text>`).join('');
+    const cell = `<svg x="${x}" y="${DIGIT_TOP}" width="${DIGIT_W}" height="${DIGIT_H}"><g class="o" style="animation-delay:${(0.3 + 0.13 * digits++ + 0.12 * index).toFixed(2)}s">${column}</g></svg>`;
+    x += DIGIT_W;
+    return cell;
+  });
+  const inner = `x="${CARD_GAP}" y="${CARD_GAP}" width="${TILE_W - 2 * CARD_GAP}" height="${TILE_H - 2 * CARD_GAP}" rx="10"`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${TILE_W} ${TILE_H}" width="${TILE_W}" height="${TILE_H}" role="img" aria-label="${quote(`${stat.value} ${stat.label.join(' ')}`)}">
+<style>
+text{font-family:${SANS}}
+.v{font-size:32px;font-weight:600;fill:${WHITE};text-anchor:middle;font-variant-numeric:tabular-nums}
+.t{font-size:11px;fill:#a0a0a0}
+.o{transform:translateY(-${9 * DIGIT_H}px);animation:o 2s cubic-bezier(.16,.84,.24,1) both}
+@keyframes o{from{transform:translateY(0)}}
+.r{animation:in .7s cubic-bezier(.2,.7,.2,1) both}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.o,.r{animation:none}}
+</style>
+<defs>
+<radialGradient id="lit" gradientUnits="userSpaceOnUse" cx="${TILE_W - 20}" cy="14" r="150"><stop offset="0" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+</defs>
+<rect ${inner} fill="${BG}"/>
+<rect ${inner} fill="url(#lit)"/>
+<rect x="${CARD_GAP + 16}" y="18" width="14" height="2" fill="${RED}"/>
+${cells.join('')}
+${stat.label.map((line, k) => `<text class="t r" x="${CARD_GAP + 16}" y="${86 + k * 14}" style="animation-delay:${(0.5 + 0.12 * index + 0.08 * k).toFixed(2)}s">${esc(line)}</text>`).join('')}
+<rect ${inner} fill="none" stroke="#fff" stroke-opacity=".08"/>
+</svg>
+`;
+}
+
+// The README itself, so the words a screen reader gets always match the page.
+const readme = () => `<img src="./assets/banner.svg" width="100%" alt="${HANDLE}. A tesseract turning inside out above three solids that morph into one another." />
+
+<p align="center">${STATS.map((stat) => `<img src="./assets/${stat.file}.svg" alt="${quote(`${stat.value} ${stat.label.join(' ')}`)}" />`).join('')}</p>
+
+<p align="center">${CARDS.map((card) => `<img src="./assets/${card.file}.svg" alt="${quote(plain(card))}" />`).join('')}</p>
+`;
+
 // ---- run -------------------------------------------------------------------
 const started = Date.now();
 const globe = Array.from({ length: FRAMES / GLOBE_EVERY }, (_, i) => globeFrame(i));
@@ -734,6 +1072,15 @@ mkdirSync(dirname(file), { recursive: true });
 writeFileSync(file, svg);
 console.log(`${file}  ${(svg.length / 1024).toFixed(0)} KB`);
 console.log(`${FRAMES} frames, ${LOOP}s loop, rendered in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+
+for (const card of CARDS) {
+  const out = buildCard(card);
+  writeFileSync(join(HERE, 'assets', `${card.file}.svg`), out);
+  console.log(`${card.file}.svg  ${(out.length / 1024).toFixed(0)} KB`);
+}
+STATS.forEach((stat, index) => writeFileSync(join(HERE, 'assets', `${stat.file}.svg`), buildTile(stat, index)));
+console.log(`${STATS.length} figures, cards ${CARD_W} x ${CARD_H}`);
+writeFileSync(join(HERE, 'README.md'), readme());
 
 if (process.argv.includes('--stats')) {
   const kb = (list) => `${(list.join('').length / 1024).toFixed(0)} KB`;
